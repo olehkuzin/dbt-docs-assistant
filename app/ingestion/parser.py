@@ -62,7 +62,22 @@ def _decode_entities(text: str) -> str:
     return text
 
 
-def clean_markdown(raw: str) -> str:
+_SNIPPET_IMPORT = re.compile(
+    r"""^[ \t]*import\s+(\w+)\s+from\s+['"]/snippets/([^'"]+)['"];?[ \t]*$""",
+    re.MULTILINE,
+)
+_SNIPPET_TAG = re.compile(r"<(\w+)\s*/>")
+
+
+def clean_markdown(
+    raw: str,
+    *,
+    snippet_root: Path | None = None,
+    included: set[str] | None = None,
+    missing: list[str] | None = None,
+    ancestry: tuple[str, ...] = (),
+    remaining: list[int] | None = None,
+) -> str:
     """Strip MDX/JSX scaffolding and normalise whitespace, preserving prose + code."""
     # Protect fenced and inline code before applying markup rules to prose.
     code: list[str] = []
@@ -84,6 +99,47 @@ def clean_markdown(raw: str) -> str:
             parts.append(re.sub(r"(`+)(.*?)\1", protect, line))
     text = "".join(parts)
     text = _JSX_COMMENT_RE.sub("", text)
+    if snippet_root is not None:
+        imports = dict(_SNIPPET_IMPORT.findall(text))
+        budget = remaining if remaining is not None else [4 * 1024 * 1024]
+
+        def expand(match: re.Match[str]) -> str:
+            name = imports.get(match[1])
+            if name is None:
+                return match[0]
+            relative = Path(name)
+            target = snippet_root / relative
+            if (
+                relative.is_absolute()
+                or ".." in relative.parts
+                or relative.suffix not in {".md", ".mdx"}
+                or target.resolve() != snippet_root.parent.resolve() / snippet_root.name / relative
+            ):
+                raise ValueError(f"invalid snippet path: {name}")
+            if name in ancestry or len(ancestry) >= 16:
+                raise ValueError(f"recursive snippet import: {name}")
+            if not target.is_file():
+                if missing is not None:
+                    missing.append(name)
+                return ""
+            budget[0] -= target.stat().st_size
+            if budget[0] < 0:
+                raise ValueError("expanded snippet input exceeds document limit")
+            if included is not None:
+                included.add(name)
+            body = clean_markdown(
+                frontmatter.loads(target.read_text()).content,
+                snippet_root=snippet_root,
+                included=included,
+                missing=missing,
+                ancestry=(*ancestry, name),
+                remaining=budget,
+            )
+            # Protect the expanded Markdown from a second cleaning pass.
+            code.append(body)
+            return f"\x00CODE{len(code) - 1}\x00"
+
+        text = _SNIPPET_TAG.sub(expand, text)
     text = _IMPORT_RE.sub("", text)
     text = _ADMONITION_RE.sub("", text)
     text = _JSX_TAG_RE.sub("", text)
@@ -104,7 +160,9 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def parse_file(path: Path, root: Path) -> ParsedDocument | None:
+def parse_file(
+    path: Path, root: Path, *, unresolved: list[str] | None = None
+) -> ParsedDocument | None:
     """Parse a single doc file.
 
     Returns None when the document has no indexable body (e.g. whitespace-only).
@@ -121,7 +179,11 @@ def parse_file(path: Path, root: Path) -> ParsedDocument | None:
         fm = {}
         body = raw
 
-    cleaned = clean_markdown(body)
+    included: set[str] = set()
+    missing: list[str] = unresolved if unresolved is not None else []
+    cleaned = clean_markdown(
+        body, snippet_root=root / ".snippets", included=included, missing=missing
+    )
     if not cleaned.strip():
         return None
 
@@ -129,7 +191,7 @@ def parse_file(path: Path, root: Path) -> ParsedDocument | None:
     title = str(fm.get("title") or _first_heading(cleaned) or path.stem).strip()
     description = str(fm.get("description") or "").strip()
 
-    metadata = {
+    metadata: dict[str, object] = {
         "description": description,
         "frontmatter_id": str(fm.get("id") or ""),
         "sidebar_label": str(fm.get("sidebar_label") or ""),
@@ -137,6 +199,10 @@ def parse_file(path: Path, root: Path) -> ParsedDocument | None:
         "word_count": len(cleaned.split()),
         "has_code": bool(_CODE_FENCE_RE.search(cleaned)),
     }
+    if included:
+        metadata["included_snippets"] = sorted(included)
+    if missing:
+        metadata["unresolved_snippets"] = missing
     for key in _FRONTMATTER_KEYS:
         if key in fm and key not in {"title", "description", "id", "sidebar_label"}:
             metadata[f"fm_{key}"] = str(fm[key])
@@ -173,7 +239,7 @@ def discover_docs(corpus_dir: Path) -> list[Path]:
 
     files = []
     for directory, names, filenames in os.walk(corpus_dir, onerror=fail, followlinks=False):
-        names[:] = [name for name in names if name != "node_modules"]
+        names[:] = [name for name in names if name not in {"node_modules", ".snippets"}]
         if any((Path(directory) / name).is_symlink() for name in names):
             raise OSError("symlink directories are not supported in the corpus")
         for name in filenames:

@@ -12,7 +12,7 @@ trap 'rm -rf "$TMP"' EXIT
 git init -q "$TMP/docs"
 git -C "$TMP/docs" remote add origin https://github.com/dbt-labs/docs.getdbt.com.git
 git -C "$TMP/docs" sparse-checkout init --cone
-git -C "$TMP/docs" sparse-checkout set website/docs
+git -C "$TMP/docs" sparse-checkout set website/docs website/snippets
 git -C "$TMP/docs" fetch --depth 1 --filter=blob:none origin "$REV"
 git -C "$TMP/docs" checkout --detach FETCH_HEAD
-python3 -m scripts.publish_corpus "$TMP/docs/website/docs" "$DEST" "$REV"
+python3 -m scripts.publish_corpus "$TMP/docs/website/docs" "$DEST" "$REV" "$TMP/docs/website/snippets"

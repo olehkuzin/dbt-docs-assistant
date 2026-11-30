@@ -43,10 +43,12 @@ make ingest                          # offline with the example settings
 make ask
 ```
 
-The corpus is the `website/docs` subtree of
+The corpus includes `website/docs` and its `website/snippets` dependencies from
 [dbt-labs/docs.getdbt.com](https://github.com/dbt-labs/docs.getdbt.com).
 Fetching publishes a clean snapshot, removes upstream deletions, records the
 commit in `.source.json`, and coordinates with ingestion through a process lock.
+The fetcher publishes both directories from the same commit. Ingestion expands static Markdown snippet imports in their parent page and reports missing references in `unresolved_snippets`. Refresh older docs-only snapshots with `make corpus` and re-ingest to restore the missing passages.
+
 The local corpus used for the results below contains 1,208 Markdown/MDX files.
 
 Generate two different credentials, each at least 24 characters, and set
