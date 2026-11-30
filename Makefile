@@ -1,4 +1,4 @@
-.PHONY: install corpus lint format typecheck test eval eval-mistral up down ingest ask clean run-local install-ui ui build-ui test-ui audit-ui
+.PHONY: install corpus lint format typecheck test eval eval-openrouter up down ingest ask clean run-local install-ui ui build-ui test-ui audit-ui
 
 install:
 	uv sync --locked --extra dev --python 3.12
@@ -22,10 +22,10 @@ test:
 eval:
 	.venv/bin/python -m eval.run_eval
 
-# real-provider evaluation (needs MISTRAL_API_KEY); rebuilds the index because
-# mistral-embed is 1024-dim vs the offline hash embedder's 512
-eval-mistral:
-	.venv/bin/python -m eval.run_eval --llm mistral --embedder mistral
+# Hosted evaluation requires OPENROUTER_API_KEY and may incur charges.
+# Uses a separate index from the offline hash embedder.
+eval-openrouter:
+	.venv/bin/python -m eval.run_eval --llm openrouter --embedder openrouter
 
 ingest:
 	.venv/bin/python -m scripts.ingest_cli ingest

@@ -49,9 +49,9 @@ class CitationModel(BaseModel):
 class UsageModel(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
-    # None when the provider has no known pricing (e.g. the offline stub)
+    # Costs are unknown; provider billing is authoritative.
     cost_usd: float | None = None
-    cost_scope: str = "successful_llm_completion_only_excludes_embeddings_retries_and_failures"
+    cost_scope: str = "unavailable_use_provider_billing"
 
 
 class RetrievedChunkModel(BaseModel):

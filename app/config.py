@@ -35,11 +35,11 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_collection: str = Field(default="dbt_docs", pattern=r"^[a-zA-Z0-9_-]+$")
     qdrant_api_key: SecretStr | None = None
-    embedding_provider: Literal["hash", "mistral", "ollama"] = "hash"
-    embedding_model: str = "mistral-embed"
+    embedding_provider: Literal["hash", "openrouter", "ollama"] = "hash"
+    embedding_model: str = "openai/text-embedding-3-small"
     embedding_dim: int = Field(default=512, ge=1, le=65536)
-    llm_provider: Literal["fake", "mistral", "ollama"] = "fake"
-    llm_model: str = "mistral-large-latest"
+    llm_provider: Literal["fake", "openrouter", "ollama"] = "fake"
+    llm_model: str = "openai/gpt-4o-mini"
     ollama_url: str = "http://127.0.0.1:11434"
     llm_max_tokens: int = Field(default=4096, ge=1, le=32768)
     chunk_max_chars: int = Field(default=1800, ge=32, le=32000)

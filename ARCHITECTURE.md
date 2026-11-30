@@ -84,9 +84,10 @@ Basic mode permits synthesis and is an explicit API opt-in.
 Context is packed under a conservative UTF-8-byte input budget including the
 question, system instructions, headers and full heading paths. Oversized chunks
 are omitted from the prompt rather than cut inside SQL; no selected context
-produces an immediate abstention. Mistral requests use JSON mode, `top_p=1` at zero
-temperature, typed text-content extraction, reasoning-token accounting, bounded
-stream reads, transient-error retries and cooperative operation deadlines.
+produces an immediate abstention. OpenRouter requests use JSON mode and require parameter support from the routed
+provider. Typed text extraction excludes reasoning; malformed or failed responses,
+truncation, and empty replies are provider failures. Bounded response reads,
+transient-error retries and cooperative operation deadlines cover hosted calls.
 
 ## API and observability
 
@@ -102,8 +103,8 @@ Blocking checks execute in worker threads.
 
 Successful and failed requests produce traces. Content is redacted by default,
 file retention is bounded and process-coordinated, and telemetry persistence errors
-do not fail successful answers. Cost estimates explicitly cover only successful
-LLM completions, excluding embedding and failed/retried provider work.
+do not fail successful answers. Token usage is recorded; costs remain unknown (`null`) for all providers. No
+static price table is applied to routed models.
 
 ## Evaluation and delivery
 
@@ -118,6 +119,15 @@ Docker use `uv.lock`. CI also checks an installed wheel, deterministic offline
 quality thresholds, dependency advisories and a live Qdrant contract. Default tests
 remain offline. The live integration script explicitly creates and removes unique
 remote test collections.
+
+## Hosted model providers
+
+`OpenRouterEmbedder` and `OpenRouterLLM` call OpenRouter's embeddings and chat
+completion REST endpoints using server-side `OPENROUTER_API_KEY`. Embeddings are
+batched, returned in input order, checked for shape and finite nonzero values,
+and normalized before staging. The requested output dimension is explicit.
+Readiness checks for the key without making an inference request. Switching
+embedding providers changes the index identity and requires re-ingestion.
 
 ## Local model providers
 

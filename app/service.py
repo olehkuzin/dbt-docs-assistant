@@ -13,7 +13,7 @@ from app.config import Settings, get_settings, load_env_file
 from app.generation.generator import GenerationResult, Generator
 from app.ingestion.indexer import Ingestor, IngestStats
 from app.locking import BusyError, deadline, process_lock, remaining_seconds
-from app.observability.tracing import Tracer, TraceRecord, estimate_cost
+from app.observability.tracing import Tracer, TraceRecord
 from app.providers import (
     Embedder,
     LexicalReranker,
@@ -254,17 +254,6 @@ class Service:
             generation_latency_ms=generation_ms,
             input_tokens=result.usage_input_tokens,
             output_tokens=result.usage_output_tokens,
-            # the offline stub's token counts are synthetic, so pricing them
-            # would produce a fabricated cost figure
-            cost_usd=(
-                None
-                if self.settings.llm_provider in {"fake", "ollama"}
-                else estimate_cost(
-                    self.settings.llm_model,
-                    result.usage_input_tokens,
-                    result.usage_output_tokens,
-                )
-            ),
             model=self.settings.llm_model,
             error=result.parse_error,
             answer_status=result.status,
@@ -308,11 +297,11 @@ class Service:
             )
         elif not (self.settings.api_key or self.settings.admin_api_key):
             warning = "API credentials are not configured on the server."
-        elif "mistral" in (
+        elif "openrouter" in (
             self.settings.embedding_provider,
             self.settings.llm_provider,
-        ) and not os.environ.get("MISTRAL_API_KEY"):
-            warning = "The configured Mistral provider is missing its server API key."
+        ) and not os.environ.get("OPENROUTER_API_KEY"):
+            warning = "The configured OpenRouter provider is missing its server API key."
         else:
             for provider, model, capability, label in (
                 (

@@ -24,17 +24,17 @@ CI runs ruff, formatting, mypy, pytest, smoke evaluation, dependency auditing, w
 installation, Docker build, and an opt-in live Qdrant integration check. Keep all of
 them green.
 
-Real-provider commands call Mistral and **cost money**. Only run them when asked:
-`make ingest` with `RAG_EMBEDDING_PROVIDER=mistral` re-embeds changed docs (a full
-corpus has thousands of chunks), and so do `make eval-mistral` and `make ask`.
+Hosted-provider commands call OpenRouter and **may cost money**. Only run them when asked:
+`make ingest` with `RAG_EMBEDDING_PROVIDER=openrouter` re-embeds changed docs (a full
+corpus has thousands of chunks), and so do `make eval-openrouter` and `make ask`.
 
 ## Secrets and local data
 
-- `.env` holds `MISTRAL_API_KEY`. Never print it, commit it, or copy it into the
+- `.env` holds `OPENROUTER_API_KEY`. Never print it, commit it, or copy it into the
   Docker build context (`.dockerignore` excludes it).
 - `data/` (corpus, index, eval indexes, traces) and generated eval reports are
-  gitignored. Don't delete `data/index` casually: rebuilding it with Mistral
-  embeddings takes ~14 minutes and costs money.
+  gitignored. Don't delete `data/index` casually: rebuilding it with OpenRouter
+  embeddings may incur charges. Preserve existing indexes when switching providers.
 
 ## Invariants: keep these true
 
@@ -63,6 +63,5 @@ corpus has thousands of chunks), and so do `make eval-mistral` and `make ask`.
   claims the table contradicts.
 - Keep the README test count in sync with `.venv/bin/pytest` output. `make test`
   passes `-q` on top of `addopts = "-q"`, which hides the summary line.
-- Mistral API quirks are handled in `MistralLLM`: `top_p=1` with temperature 0,
-  chunked message content, and the reasoning-token budget. Keep them when touching
-  the client.
+- OpenRouter requests must use JSON output and `provider.require_parameters=true`.
+  Reject upstream error envelopes and incomplete replies; keep tests mocked and offline.

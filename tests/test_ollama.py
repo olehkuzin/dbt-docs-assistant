@@ -138,7 +138,7 @@ def test_ollama_is_wired_into_service_without_hosted_credentials(settings: Setti
 
 
 def test_ollama_eval_defaults_are_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("RAG_EMBEDDING_MODEL", "mistral-embed")
+    monkeypatch.setenv("RAG_EMBEDDING_MODEL", "openai/text-embedding-3-small")
     settings = eval_settings(Path("corpus"), "ollama", "ollama")
     assert settings.embedding_model == "qwen3-embedding:0.6b"
     assert settings.embedding_dim == 1024

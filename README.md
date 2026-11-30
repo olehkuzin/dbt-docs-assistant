@@ -1,7 +1,8 @@
 # dbt documentation RAG service
 
-A Python 3.12 service for retrieving dbt documentation and returning cited answers. It supports local offline providers and hosted Mistral providers, hybrid
-retrieval, incremental ingestion, and a reproducible evaluation harness.
+A Python 3.12 service for retrieving dbt documentation and returning cited answers.
+It supports local Ollama models, hosted models through OpenRouter, hybrid retrieval,
+incremental ingestion, and a reproducible evaluation harness.
 
 The default `grounded` mode explains and translates the documentation into the
 requested language, with validated source references. Citation validation establishes
@@ -121,7 +122,7 @@ an already-running API, use `make ui`.
 
 The launcher uses localhost-only demo API keys unless keys are already exported in
 your shell. Existing dotenv provider settings are overridden for the launched local
-processes; `.env` and existing Mistral indexes are preserved. To select your other
+processes; `.env` and existing indexes are preserved. To select your other
 installed chat model, run `.venv/bin/python -m scripts.run_local --chat-model qwen3.8:27b`.
 
 For a built deployment, run `make build-ui`; FastAPI then serves the static app at
@@ -135,7 +136,7 @@ Ollama can serve your installed Qwen chat model and a separate semantic embeddin
 model. The local setup below uses `qwen3.6:latest` for answers and
 [`qwen3-embedding:0.6b`](https://ollama.com/library/qwen3-embedding:0.6b) for
 1024-dimensional embeddings. Both run on your machine after the initial model
-pull. No Mistral key or extra Python dependency is required.
+pull. No OpenRouter key or extra Python dependency is required.
 
 Start Ollama in one terminal (skip this if the Ollama app/server is already running):
 
@@ -196,7 +197,7 @@ To measure local retrieval while keeping answer generation deterministic:
 | `GET /ready` | Public | 503 until the index and required credentials/backend are available |
 
 `/ready` checks configuration and the active Qdrant collection when applicable;
-it does not make billable model calls or validate Mistral account credit.
+it does not make billable model calls or validate OpenRouter account credit.
 
 An omitted `top_k` uses `RAG_DEFAULT_TOP_K`. Answers include `found`, citations,
 retrieved ranks, stage latency, usage, and a trace ID. Abstentions always have empty
@@ -286,16 +287,30 @@ stand-in for a cross-encoder; measure it on your workload before enabling it.
 
 ## Hosted providers and Docker
 
-Mistral calls cost money. Configure these values explicitly before ingestion:
+OpenRouter requests may incur charges. Configure these values explicitly before ingestion:
 
 ```dotenv
-MISTRAL_API_KEY=...
-RAG_EMBEDDING_PROVIDER=mistral
-RAG_EMBEDDING_MODEL=mistral-embed
-RAG_EMBEDDING_DIM=1024
-RAG_LLM_PROVIDER=mistral
-RAG_LLM_MODEL=mistral-large-latest
+OPENROUTER_API_KEY=...
+RAG_EMBEDDING_PROVIDER=openrouter
+RAG_EMBEDDING_MODEL=openai/text-embedding-3-small
+RAG_EMBEDDING_DIM=1536
+RAG_INDEX_DIR=data/index_openrouter
+RAG_LLM_PROVIDER=openrouter
+RAG_LLM_MODEL=openai/gpt-4o-mini
 ```
+
+Chat and embeddings can independently use `openrouter` or `ollama`. Use an
+OpenRouter model slug (`organization/model`) and a chat model supporting JSON
+output. Requests use the [OpenRouter chat API](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
+and [embedding API](https://openrouter.ai/docs/api/api-reference/embeddings/submit-an-embedding-request).
+Embedding requests send `dimensions=RAG_EMBEDDING_DIM`; choose a dimension supported
+by your model. Returned vector counts, dimensions, and values are validated.
+
+When migrating an existing deployment, replace the old hosted-provider settings
+and API key with the values above. Old provider names are no longer accepted.
+Use a new index directory and re-ingest: vectors from different embedding models
+cannot be reused. Existing index data is preserved on disk; incompatible archives
+are quarantined by the normal recovery path. The local launcher still uses Ollama.
 
 Choose a versioned model ID when reproducibility is required. The default alias
 may change upstream. `RAG_LLM_MAX_TOKENS=4096` includes reasoning tokens for models
@@ -308,7 +323,7 @@ docker compose up --build
 ```
 
 Compose binds to localhost, requires separate API credentials, and defaults to
-hash/fake providers. Set provider variables and `MISTRAL_API_KEY` for hosted models.
+hash/fake providers. Set provider variables and `OPENROUTER_API_KEY` for hosted models.
 The image installs the same locked dependencies as CI and runs as a non-root user.
 The named volume mounts `/app/data` so index, locks, quotas, and traces are shared;
 the corpus has a nested read-only bind mount. Existing Compose users should back up
@@ -348,10 +363,10 @@ redacted by default; `RAG_TRACE_CONTENT=true` explicitly enables sensitive conte
 logging. Files rotate at 5 MB with three backups by default. File logging failure
 increments `dropped_logs` and does not fail answer delivery.
 
-`cost_usd` is an approximate estimate for a successful LLM completion only. It
-excludes embeddings, retries, failed completions, and ingestion. The response and
-report include this scope; it is not a billing ledger. Offline and unknown-price
-models report `null`. Errors are distinct from genuine model abstentions.
+`cost_usd` is currently `null` for all providers. Token counts are recorded, but
+the service does not infer charges from model names or maintain a price table.
+Use OpenRouter's activity dashboard for hosted billing, including embeddings,
+retries, and failed calls. Errors are distinct from genuine model abstentions.
 
 ## Evaluation and verification
 
@@ -364,7 +379,7 @@ make eval
 .venv/bin/python -m eval.run_eval --k 5 --min-hit 0.3 --max-errors 0
 ```
 
-There are 243 offline backend tests and 12 React frontend tests. `make test-ui`
+There are 261 offline backend tests and 12 React frontend tests. `make test-ui`
 runs the frontend checks.
 They cover transaction failures, malformed archives,
 process locks, credential boundaries, quota exhaustion, source matching, provenance,
@@ -388,10 +403,10 @@ CI plumbing, not production relevance quality.
 |--------------|------------|------------|------------|------------|------------|------------|------------|------------|------------|------------|------------|
 | baseline     |      0.286 |      0.357 |      0.274 |      0.250 |      0.084 |      0.218 |      0.214 |      1.000 |      0.000 |        0.3 |        n/a |
 | +chunking    |      0.286 |      0.357 |      0.357 |      0.302 |      0.077 |      0.161 |      0.357 |      1.000 |      0.000 |        0.6 |        n/a |
-| +hybrid      |      0.464 |      0.500 |      0.363 |      0.385 |      0.129 |      0.325 |      0.286 |      1.000 |      0.000 |       10.6 |        n/a |
-| +rerank      |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.4 |        n/a |
-| grounded     |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.4 |        n/a |
-| strict       |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.1 |        n/a |
+| +hybrid      |      0.464 |      0.500 |      0.363 |      0.385 |      0.129 |      0.325 |      0.286 |      1.000 |      0.000 |       10.2 |        n/a |
+| +rerank      |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.0 |        n/a |
+| grounded     |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.1 |        n/a |
+| strict       |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.9 |        n/a |
 
 The updated extraction and contextual embedding pipeline reaches recall@5 **0.607**
 and hit@5 **0.643** with hybrid retrieval plus lexical reranking. Hybrid alone
