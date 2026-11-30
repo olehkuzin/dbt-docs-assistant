@@ -20,12 +20,17 @@ citation validation and requires explicit API opt-in.
 | `eval/` | Evaluation runner, labeled datasets, and small offline smoke corpus |
 | `scripts/` | Local launcher, ingestion CLI, corpus publication, and Qdrant checks |
 | `design/docs-assistant.html` | Current four-page visual reference |
+| `docs/` | Deployment migration guides |
 | `data/` | Local corpus, indexes, and runtime state (generated, gitignored) |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains the design and invariants;
 [web/README.md](web/README.md) covers frontend development. Python dependencies
 are locked in `uv.lock`; frontend dependencies are locked in `web/package-lock.json`.
 `make clean` removes caches and build outputs while preserving local data and indexes.
+
+Start each independent change on a fresh branch from current `main`. Use one
+branch per change and one PR per branch; never reuse a merged or closed PR branch.
+See [CLAUDE.md](CLAUDE.md#branch-and-pull-request-workflow) for the full workflow.
 
 ## Start locally
 
@@ -147,7 +152,7 @@ ollama serve
 In a second terminal, download the embedding model and launch the service:
 
 ```bash
-cd /Users/oleh.kuzin/Desktop/own/rag-service
+# Run from the repository root (GitHub: olehkuzin/dbt-docs-assistant).
 ollama pull qwen3-embedding:0.6b
 
 export RAG_EMBEDDING_PROVIDER=ollama
@@ -286,6 +291,8 @@ The lexical reranker remains opt-in (`RAG_ENABLE_RERANK=false`). It is a determi
 stand-in for a cross-encoder; measure it on your workload before enabling it.
 
 ## Hosted providers and Docker
+
+For an existing deployment, follow the [provider migration guide](docs/provider-migration.md).
 
 OpenRouter requests may incur charges. Configure these values explicitly before ingestion:
 

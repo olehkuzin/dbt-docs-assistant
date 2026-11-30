@@ -3,6 +3,18 @@
 Guidance for Claude Code when working in this repository. Architecture and design
 rationale: [ARCHITECTURE.md](ARCHITECTURE.md). Usage and results: [README.md](README.md).
 
+## Branch and pull request workflow
+
+- Start every independent change on a new, descriptively named branch from the
+  latest `origin/main`, before editing files. Fetch first when GitHub is reachable.
+- Use one branch for one change and one pull request. Continue fixes for the same
+  open PR on its branch; put unrelated work on a new branch.
+- Never reuse a merged or closed PR's branch or open a second PR from that branch.
+  Check the current branch and its PR status before committing or pushing.
+- If work starts on the wrong branch, move only its commits to a new branch based
+  on current `main`; keep unrelated commits out of the new PR. Do not force-push a
+  shared branch to repair this.
+
 ## Commands
 
 ```bash
@@ -30,6 +42,8 @@ corpus has thousands of chunks), and so do `make eval-openrouter` and `make ask`
 
 ## Secrets and local data
 
+- Provider setup and migration: [docs/provider-migration.md](docs/provider-migration.md).
+  Real inference uses OpenRouter or Ollama; hash/fake are offline test providers.
 - `.env` holds `OPENROUTER_API_KEY`. Never print it, commit it, or copy it into the
   Docker build context (`.dockerignore` excludes it).
 - `data/` (corpus, index, eval indexes, traces) and generated eval reports are

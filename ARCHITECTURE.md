@@ -84,7 +84,8 @@ Basic mode permits synthesis and is an explicit API opt-in.
 Context is packed under a conservative UTF-8-byte input budget including the
 question, system instructions, headers and full heading paths. Oversized chunks
 are omitted from the prompt rather than cut inside SQL; no selected context
-produces an immediate abstention. OpenRouter requests use JSON mode and require parameter support from the routed
+produces an immediate abstention. OpenRouter requests use JSON mode and require
+parameter support from the routed
 provider. Typed text extraction excludes reasoning; malformed or failed responses,
 truncation, and empty replies are provider failures. Bounded response reads,
 transient-error retries and cooperative operation deadlines cover hosted calls.
@@ -103,7 +104,8 @@ Blocking checks execute in worker threads.
 
 Successful and failed requests produce traces. Content is redacted by default,
 file retention is bounded and process-coordinated, and telemetry persistence errors
-do not fail successful answers. Token usage is recorded; costs remain unknown (`null`) for all providers. No
+do not fail successful answers. Token usage is recorded; costs remain unknown
+(`null`) for all providers. No
 static price table is applied to routed models.
 
 ## Evaluation and delivery
@@ -111,7 +113,7 @@ static price table is applied to routed models.
 Evaluation pins every setting independently of environment and dotenv. The cutoff
 is copied into the actual retrieval configuration. Only served text is scored;
 errors cannot earn abstention credit. Reports retain per-question errors, dataset
-and corpus fingerprints, settings, latency, availability and scoped cost estimates.
+and corpus fingerprints, settings, latency, availability and nullable cost fields.
 Threshold violations and provider failures return nonzero status.
 
 The wheel includes the CLI and evaluation modules. Local installation, CI and
@@ -128,6 +130,7 @@ batched, returned in input order, checked for shape and finite nonzero values,
 and normalized before staging. The requested output dimension is explicit.
 Readiness checks for the key without making an inference request. Switching
 embedding providers changes the index identity and requires re-ingestion.
+Operational steps are in [docs/provider-migration.md](docs/provider-migration.md).
 
 ## Local model providers
 
