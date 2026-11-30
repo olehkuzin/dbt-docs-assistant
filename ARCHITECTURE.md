@@ -1,153 +1,185 @@
 # Architecture
 
-This document explains how the RAG service is put together and why. The
-[README](README.md) covers what it does, results, and how to run it.
+The composition root in `app/service.py` wires ingestion, retrieval, generation,
+observability, and provider protocols. [README.md](README.md) describes operation,
+configuration, migration, and measured results.
 
-## Components and data flow
+## Transaction boundary
 
-```mermaid
-flowchart LR
-    subgraph Ingestion - scripts/ingest_cli.py, POST /ingest
-        D[data/corpus<br/>md / mdx] --> P[parse<br/>frontmatter, MDX clean]
-        P --> C[chunk<br/>heading-aware, fence-safe]
-        C --> Q[quality checks]
-        Q --> E[embed<br/>Embedder]
-        E --> S[stage all changes]
-        S -->|one replace_docs| V[(Vector store<br/>local numpy / Qdrant)]
-        S --> M[(manifest.json<br/>doc versions)]
-    end
+Ingestion acquires nonblocking index and corpus process locks, reloads the latest
+published archive, and stages changes on a private store snapshot. It parses and
+embeds every changed document before writing anything visible. The staged manifest
+and vectors are serialized into one `index.npz` archive. Fsync and atomic rename
+publish the complete generation; only then does the service adopt its state.
+A directory-fsync failure after publication is logged as a durability warning,
+rather than falsely reporting rollback of an already-published commit.
 
-    subgraph Serving - FastAPI
-        U[POST /ask] --> R1[vector search]
-        U --> R2[BM25]
-        R1 & R2 --> F[RRF k=60]
-        F --> RR[reranker]
-        RR --> G[LLM: cite-or-abstain prompt]
-        G --> PR[parse JSON, resolve citations]
-        PR --> U
-    end
+The manifest records zero-chunk documents independently of vectors. The ingestion
+fingerprint includes embedding identity, dimension, chunk configuration and pipeline
+version; document hashes include cleaned body, title and metadata. Limited runs
+cannot mark a complete migration as finished. Missing archives reset incremental
+state. Failed discovery, unreadable documents, symlinks and entirely empty corpora
+cannot authorize deletion.
 
-    V --> R1
-    V -->|rebuilt after ingest| R2
-    U -.-> T[(traces.jsonl + GET /traces)]
-```
+Legacy split files and invalid archives are quarantined by unique rename, never
+recursive deletion. Quarantine failure preserves the original. Migration changes
+chunk IDs and embedding representations, so legacy indexes require explicit
+re-ingestion. No model calls occur during startup or index recovery.
 
-| Module | Responsibility |
-|---|---|
-| `app/main.py` | FastAPI app factory; warms the service at startup |
-| `app/api/routes.py`, `schemas.py` | `/ask`, `/ingest`, `/health`, `/traces`; Pydantic request/response models; blocking work runs in a threadpool |
-| `app/service.py` | Composition root and process singleton: builds providers, store, retriever, generator, ingestor, tracer; serialises writers with a lock |
-| `app/config.py` | `Settings` (env prefix `RAG_`, plus `.env`); `load_env_file` exports `.env` so provider keys read from `os.environ` are visible |
-| `app/providers.py` | `Embedder`, `LLMClient` and `Reranker` protocols, with offline (`hash`, `fake`, lexical) and Mistral implementations; HTTP retries and actionable errors |
-| `app/ingestion/` | `parser` (frontmatter, MDX/JSX cleanup), `chunker` (structure and fixed strategies), `quality` (drop rules with reasons), `manifest` (per-doc versions), `indexer` (the incremental, all-or-nothing run) |
-| `app/retrieval/` | `store` (local numpy store and Qdrant adapter), `hybrid` (BM25, RRF), `pipeline` (stage toggles per request) |
-| `app/generation/generator.py` | Prompts (`basic`, `strict`), context numbering `c1..cN`, JSON extraction, citation resolution, abstention rules |
-| `app/observability/tracing.py` | One `TraceRecord` per request (in-memory ring buffer + JSONL); cost estimate |
-| `eval/run_eval.py` | Variant runner (baseline → +chunking → +hybrid → +rerank → strict) and metrics |
+## Consistent readers and worker coordination
 
-## Key design decisions
+`LocalVectorStore` stores row-aligned vectors and payloads in an immutable snapshot.
+A request refreshes the archive version under a short local refresh lock, then owns
+a retriever with a matching vector snapshot and BM25 index. Retrieval and generation
+run outside that refresh lock, so slow providers do not serialize queries. Old
+requests finish against their own generation while new requests see a committed
+replacement. Direct store mutation is reserved for staging and standalone tests.
 
-### Every external dependency behind a Protocol
+POSIX file locks coordinate ingestion, corpus publication, query leases and quotas
+across processes sharing the index parent directory. Coordination files must not
+be deleted while workers are running. This is a single-machine design; independent
+hosts or unreliable network-filesystem locking require a different coordinator.
 
-Embedder, LLM, reranker and vector store are protocols. The offline defaults are a
-deterministic hash embedder, an extractive fake LLM and a lexical reranker, so tests
-and the eval harness run without keys or network. The Mistral implementations are
-swapped in by config alone.
+The Qdrant adapter subclasses the local snapshot store. An immutable remote
+collection is uploaded and count-checked before its generation is published in the
+local archive. The REST `/points/query` endpoint reads the exact collection bound
+to the request's generation. An upload failure leaves the active pointer unchanged.
+Previous collections remain available until operators drain readers and remove
+retired collections. API credentials and the HTTP connection are reused across
+snapshots, then closed during application shutdown.
 
-### Incremental, all-or-nothing ingestion
+## Parsing and retrieval
 
-- **Change detection** is per document: a content hash of the *cleaned* text,
-  stored in a manifest kept separately from the vectors. Documents whose chunks are
-  all rejected are still recorded, so they converge instead of being reprocessed
-  forever, and documents deleted from the corpus are pruned.
-- **All-or-nothing commit.** A run parses, chunks, checks and embeds every changed
-  document *first*, then applies the result to the store in one `replace_docs` call.
-  A provider failure mid-run (expired key, exhausted retries) leaves the store and
-  manifest exactly as they were. The trade-off is that embeddings computed before the
-  failure are discarded.
-- **Persistence order:** vectors are written before the manifest, each file via
-  temp file + atomic replace. A crash in between causes a harmless re-process rather
-  than documents recorded as indexed that the store never received.
-- **Index compatibility.** `index_meta.json` records `provider:model` and the
-  dimension. On a mismatch, or on a torn write, the store **quarantines** the old
-  index (`data/index.stale-<ts>`) and starts empty instead of raising, because raising
-  at load time would also block the `ingest` that repairs it.
+Markdown cleaning protects inline and fenced code. Fence delimiters retain their
+actual length and closing syntax. Section/window extraction preserves exact source
+slices and offsets. Small content is retained; oversized prose is windowed and code
+blocks have a separate hard limit. Input documents also have a maximum size.
+Document IDs hash complete relative paths to prevent lossy slug collisions.
 
-### Reads stay consistent while ingestion writes
+Dense indexing and lexical reranking include title and heading context. Vector and
+BM25 candidate retrieval both apply document restrictions before ranking; `None`
+means unrestricted and an empty list means no documents. Reciprocal rank fusion
+merges the signals. The lexical reranker is configurable and disabled by default.
 
-`/ask` runs concurrently with `/ingest`. `LocalVectorStore` keeps vectors and
-payloads in one immutable snapshot. Writers build a new snapshot (copy-on-write) and
-publish it with a single assignment, and every read uses the snapshot it grabbed
-first. `BM25Index` does the same with its term statistics. Readers therefore never
-take a lock and never see a half-written index; writers are serialised by the
-service lock. A thread stress test covers this, and it fails 3/3 against the
-previous in-place mutation code.
+## Generation and source guarantees
 
-### Retrieval
+All prompt variants request the same JSON schema. The response model validates
+boolean/string/array types and finite numeric confidence. Parsing remains literal
+JSON first, whole-response fences second, prose-wrapped JSON last.
 
-Vector search (cosine on L2-normalised vectors) and BM25 each return 20 candidates,
-fused with reciprocal rank fusion (k=60). The top 20 are then reranked and the top
-`k` returned. Each stage can be toggled per request (`hybrid`, `rerank`), which is how
-the eval measures every stage. The lexical reranker is a stand-in for a
-cross-encoder. In the offline eval it lowers MRR, nDCG and citation accuracy, so its
-default-on setting is unjustified until a real reranker shows a gain.
+Grounded mode is the default: it permits faithful explanations and translations
+in the requested language, with known source references and paragraph attribution.
+Reference validation does not prove semantic support. A response-wide citation
+array is accepted when there are no inline citations; otherwise every paragraph
+must include references. Validation failures get one bounded retry of the same
+question. Genuine abstentions are not retried.
 
-### Generation: cite or abstain
+Strict answers must cite every paragraph inline, list exactly those known IDs,
+and contain verbatim source excerpts after whitespace normalization and removal
+of citation markers. A valid reference alone cannot authorize invented prose.
+Rejected answers are cleared for every caller, including CLI and evaluation.
+This guarantees traceable excerpts, not source truth or question relevance.
+Basic mode permits synthesis and is an explicit API opt-in.
 
-Retrieved chunks are numbered `c1..cN` in the prompt. The `strict` prompt requires
-JSON `{found, answer, citations, confidence}`, and the model must cite chunk ids or
-abstain. Parsing is deliberately literal-first: the reply is tried as JSON, then as
-one fenced block wrapping the whole reply, and only then is the first `{` to the last
-`}` extracted. This order matters because answers often contain ```` ```sql ````
-blocks. An empty answer, or a strict-mode answer with no resolvable citation, is
-downgraded to `found: false`. Unparseable strict output is an abstention, never a
-crash.
+Context is packed under a conservative UTF-8-byte input budget including the
+question, system instructions, headers and full heading paths. Oversized chunks
+are omitted from the prompt rather than cut inside SQL; no selected context
+produces an immediate abstention. Mistral requests use JSON mode, `top_p=1` at zero
+temperature, typed text-content extraction, reasoning-token accounting, bounded
+stream reads, transient-error retries and cooperative operation deadlines.
 
-Mistral specifics handled in `MistralLLM`:
+## API and observability
 
-- `response_format=json_object`.
-- `temperature=0` with `top_p=1`, since the API rejects greedy decoding otherwise.
-- Message content can be a list of typed chunks, and only `text` chunks are used.
-- `mistral-large-latest` is a reasoning model whose thinking counts against
-  `max_tokens`, so an empty truncated reply raises a clear error.
+Query and admin bearer credentials are distinct. Missing credentials fail closed.
+Administrative endpoints require the admin key. Basic prompts cannot bypass the
+citation validation policy unless the operator explicitly enables them. Body size, body
+read time, query concurrency, request quota and operation duration are bounded.
+HTTP cancellation does not release a worker's capacity lease prematurely.
 
-### Observability and cost
+Liveness is independent of backend readiness. Readiness checks index availability,
+required credentials, and Qdrant collection count without billable model calls.
+Blocking checks execute in worker threads.
 
-Every `/ask` records the question, retrieved chunks with per-stage scores, stage
-counts, citations, latency split (retrieval vs generation), tokens and estimated cost
-to `data/index/traces.jsonl`, plus an in-memory ring served by `GET /traces`. Cost is
-`None` for the offline stub, because its token counts are synthetic.
+Successful and failed requests produce traces. Content is redacted by default,
+file retention is bounded and process-coordinated, and telemetry persistence errors
+do not fail successful answers. Cost estimates explicitly cover only successful
+LLM completions, excluding embedding and failed/retried provider work.
 
-### Evaluation
+## Evaluation and delivery
 
-`eval/run_eval.py` runs each variant over `eval/dataset.jsonl` and reports:
+Evaluation pins every setting independently of environment and dotenv. The cutoff
+is copied into the actual retrieval configuration. Only served text is scored;
+errors cannot earn abstention credit. Reports retain per-question errors, dataset
+and corpus fingerprints, settings, latency, availability and scoped cost estimates.
+Threshold violations and provider failures return nonzero status.
 
-- retrieval: recall@k, hit@k, MRR and nDCG@k against gold documents;
-- generation: token F1 and keyword coverage;
-- citations: accuracy;
-- abstention on unanswerable questions;
-- latency (p50/p95) and cost.
+The wheel includes the CLI and evaluation modules. Local installation, CI and
+Docker use `uv.lock`. CI also checks an installed wheel, deterministic offline
+quality thresholds, dependency advisories and a live Qdrant contract. Default tests
+remain offline. The live integration script explicitly creates and removes unique
+remote test collections.
 
-Eval indexes are cached under `data/eval_index/`, keyed by chunk strategy, provider,
-dimension and a hash of the chunk settings, and synced incrementally. Settings are
-pinned independently of `.env` (hash embedder = 512 dims), and the settings used are
-recorded in each report.
+## Local model providers
 
-## Deployment shape
+`OllamaEmbedder` and `OllamaLLM` share the existing bounded HTTP transport, with
+proxy environment variables disabled for the local endpoint. Embedding batches
+are small, inputs are never silently truncated, and vector shape, finiteness and
+normalization are checked. Qwen3 embedding queries include the upstream retrieval
+instruction; document inputs retain their original contextual representation.
 
-The service is local / single-machine by choice. Docker Compose runs one container
-with the local store on a named volume. The image creates `/app/data/*` owned by the
-non-root user, so the volume is writable. The corpus is bind-mounted read-only, and
-the index starts empty until `POST /ingest`. Qdrant is an optional adapter
-(`RAG_VECTOR_STORE=qdrant`, requires `qdrant-client`); there, `replace_docs` is
-delete-then-upsert and not atomic.
+Chat uses Ollama's non-streaming JSON API, disables thinking, and sets both the
+output allowance and combined context budget. Incomplete/truncated replies are
+provider failures. Readiness inspects installed model capabilities without doing
+inference. Ollama costs are reported as unknown local compute, never using a
+hosted model price just because a model tag happens to match a pricing alias.
 
-## Extending
+## React documentation workbench
 
-- **New provider:** implement the protocol in `app/providers.py` and add a case to
-  `build_embedder`, `build_llm` or `build_reranker`. Changing the embedder changes
-  `embedding_id`, and the old index is quarantined automatically.
-- **New retrieval stage:** add it to `Retriever.retrieve` behind a `RetrievalConfig`
-  flag, and add an eval `Variant` that toggles it.
-- **New store:** implement `VectorStore`, including `replace_docs`. Readers must
-  never observe a partially applied write.
+`web/` contains a React 19, TypeScript, and Vite application with four pages matching
+`design/Docs Assistant (1).html`. Components, typed API access, conversation utilities,
+and pages live in separate modules. The refreshed design uses IBM Plex typography
+through Google Fonts with licensed local font fallbacks, a dark top navigation,
+and border-led sections. Markdown is rendered as React elements; raw HTML and
+images remain inert, and external links accept HTTP(S) only.
+
+The local launcher starts the API on port 8000 and Vite on loopback port 8501. Vite
+proxies `/api` and injects query or admin authorization from server environment
+variables, rejecting cross-origin browser requests. Credentials never enter the
+compiled client. Running Node directly lets the launcher stop the actual dev server
+without leaving npm child processes behind. Docker and `make build-ui` compile the
+client for `/app/`; FastAPI serves those static files and same-origin `/api` aliases.
+That deployment accepts credentials into browser memory through Connection settings.
+The original authenticated API endpoints remain available.
+
+The browser retains up to ten conversation exchanges in tab session storage. The
+API accepts bounded user/assistant history; it rejects system roles, more than eight
+messages, or over 6,000 UTF-8 bytes. Only earlier user questions anchor follow-up
+retrieval. Prior assistant answers are explicitly untrusted context, not factual
+evidence. Context packing counts conversation bytes. Citation IDs are turn-local;
+responses include the exact source alias so inline citations remain correct when
+context packing skips an oversized passage.
+
+Workspace metadata comes from the current immutable store snapshot. Ingestion
+history is a bounded atomic JSON sidecar and cannot roll back successful index
+publication if recording fails. Administrative routes expose aggregate evaluation
+reports without per-question content and launch a separate hash/fake subprocess.
+Evaluation jobs use a process lock and separate index directory, account for running,
+completed and failed states, and stop at application shutdown. Recent traces remain
+process-local and content-redacted unless explicitly configured otherwise.
+
+The previous `app/frontend/` Streamlit client remains an optional fallback. It is
+separately pinned in `requirements-ui.txt` and is no longer started by default.
+
+## Citation recovery and answer outcomes
+
+Recent local traces showed that citation-array mismatches and missing inline
+markers were being presented as insufficient evidence. Citation normalization now
+uses valid inline references as the authoritative list, accepts grouped/bracketed
+markers, and attaches missing markers only to text verified against an explicitly
+cited source. Unknown IDs and unsupported prose remain rejected.
+
+One optional recovery call selects at most two source IDs after a validation
+failure. The server projects their actual stored text into the answer; rejected
+model prose is never served. Honest `found=false` responses are not retried. Usage
+counts both calls. API, tracing and UI distinguish `answered`, `insufficient_context`,
+`generation_failed` and `no_context`; retrieved sources remain inspectable in the UI.

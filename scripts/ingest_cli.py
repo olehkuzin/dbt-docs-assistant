@@ -11,6 +11,7 @@ import json
 import sys
 
 from app.config import get_settings
+from app.locking import BusyError
 from app.providers import ProviderError
 from app.service import Service
 
@@ -25,12 +26,16 @@ def main(argv: list[str] | None = None) -> int:
 
     ask = sub.add_parser("ask", help="ask a question")
     ask.add_argument("question")
-    ask.add_argument("--top-k", type=int, default=5)
+    ask.add_argument("--top-k", type=int, default=None)
     ask.add_argument("--no-hybrid", action="store_true")
     ask.add_argument("--no-rerank", action="store_true")
     ask.add_argument("--variant", choices=["basic", "strict"], default=None)
 
     args = parser.parse_args(argv)
+    if args.command == "ingest" and args.limit is not None and args.limit < 1:
+        parser.error("limit must be positive")
+    if args.command == "ask" and args.top_k is not None and not 1 <= args.top_k <= 20:
+        parser.error("top-k must be between 1 and 20")
     service = Service(get_settings())
 
     notice = service.stale_index_notice()
@@ -40,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ingest":
         try:
             stats = service.ingest(force=args.force, limit=args.limit)
-        except ProviderError as exc:
+        except (ProviderError, BusyError, OSError, ValueError, TimeoutError) as exc:
             print(f"\ningestion failed:\n{exc}\n", file=sys.stderr)
             return 3
         print(json.dumps(stats.summary(), indent=2))
@@ -62,10 +67,10 @@ def main(argv: list[str] | None = None) -> int:
         result, trace = service.ask(
             args.question, top_k=args.top_k, config=config, prompt_variant=args.variant
         )
-    except ProviderError as exc:
+    except (ProviderError, BusyError, OSError, ValueError, TimeoutError) as exc:
         print(f"\nquery failed:\n{exc}\n", file=sys.stderr)
         return 3
-    print(result.answer or "(no answer)")
+    print(result.answer if result.found else "(no answer)")
     print()
     print(
         f"found={result.found} confidence={result.confidence:.2f} latency={trace.latency_ms:.0f}ms"

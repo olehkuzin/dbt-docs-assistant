@@ -9,12 +9,15 @@ same interface without touching call sites.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+from app.locking import BusyError, process_lock
 
 # approximate USD per 1M tokens; override as models change
 PRICING = {
@@ -57,32 +60,71 @@ class TraceRecord:
     output_tokens: int = 0
     cost_usd: float | None = None
     model: str = ""
+    answer_status: str = ""
     error: str | None = None
     timestamp: float = field(default_factory=time.time)
+    cost_scope: str = "successful_llm_completion_only_excludes_embeddings_retries_and_failures"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 class Tracer:
-    def __init__(self, log_path: Path | None = None, max_memory: int = 500) -> None:
+    def __init__(
+        self,
+        log_path: Path | None = None,
+        max_memory: int = 500,
+        max_bytes: int = 5_000_000,
+        backups: int = 3,
+        include_content: bool = False,
+    ) -> None:
         self.log_path = Path(log_path) if log_path else None
         self._recent: deque[TraceRecord] = deque(maxlen=max_memory)
         self._lock = threading.Lock()
-        if self.log_path:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.max_bytes = max_bytes
+        self.backups = backups
+        self.include_content = include_content
+        self.dropped_logs = 0
 
     def record(self, trace: TraceRecord) -> None:
+        if not self.include_content:
+            trace = replace(trace, question="[redacted]", answer="[redacted]")
         with self._lock:
             self._recent.append(trace)
-            if self.log_path:
-                with self.log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(trace.to_dict(), ensure_ascii=False) + "\n")
+            if not self.log_path:
+                return
+            try:
+                self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                with process_lock(self.log_path.with_suffix(".lock")):
+                    encoded = json.dumps(trace.to_dict(), ensure_ascii=False) + "\n"
+                    if len(encoded.encode()) > self.max_bytes:
+                        raise ValueError("trace exceeds log budget")
+                    if (
+                        self.log_path.exists()
+                        and self.log_path.stat().st_size + len(encoded.encode()) > self.max_bytes
+                    ):
+                        for n in range(self.backups, 0, -1):
+                            source = (
+                                self.log_path
+                                if n == 1
+                                else self.log_path.with_suffix(f".jsonl.{n - 1}")
+                            )
+                            if source.exists():
+                                source.replace(self.log_path.with_suffix(f".jsonl.{n}"))
+                    with self.log_path.open("a", encoding="utf-8") as fh:
+                        fh.write(encoded)
+            except (OSError, ValueError, BusyError):
+                self.dropped_logs += 1
+                logging.getLogger(__name__).warning("trace persistence unavailable")
 
     def recent(self, limit: int = 50) -> list[TraceRecord]:
+        if limit < 0:
+            raise ValueError("trace limit must be nonnegative")
+        if limit == 0:
+            return []
         with self._lock:
             items = list(self._recent)
-        return items[-limit:][::-1]
+        return items[-min(limit, 500) :][::-1]
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -92,7 +134,10 @@ class Tracer:
         latencies = sorted(i.latency_ms for i in items)
         return {
             "count": len(items),
-            "abstain_rate": round(sum(1 for i in items if not i.found) / len(items), 3),
+            "abstain_rate": round(
+                sum(1 for i in items if not i.found and not i.error) / len(items), 3
+            ),
+            "dropped_logs": self.dropped_logs,
             "p50_latency_ms": round(_pct(latencies, 50), 1),
             "p95_latency_ms": round(_pct(latencies, 95), 1),
             "avg_cost_usd": _avg_cost(items),

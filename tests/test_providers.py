@@ -53,7 +53,7 @@ def test_embedder_requests_expected_payload(monkeypatch: pytest.MonkeyPatch) -> 
         captured.update(url=url, headers=headers, json=json)
         return _FakeResponse(_embedding_payload([[1.0, 0.0]]))
 
-    monkeypatch.setattr("httpx.post", fake_post)
+    monkeypatch.setattr("app.providers._bounded_post", fake_post)
     emb = MistralEmbedder(dim=2)
     emb.embed_documents(["hello"])
 
@@ -67,7 +67,7 @@ def test_embedder_sorts_by_index_and_normalises(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
     # two unnormalised vectors, returned in reverse order
     monkeypatch.setattr(
-        "httpx.post",
+        "app.providers._bounded_post",
         lambda *a, **k: _FakeResponse(_embedding_payload([[3.0, 0.0], [0.0, 4.0]], reverse=True)),
     )
     emb = MistralEmbedder(dim=2)
@@ -83,7 +83,8 @@ def test_embedder_rejects_dimension_mismatch(monkeypatch: pytest.MonkeyPatch) ->
     """A provider/dim mismatch must fail loudly, not corrupt the index."""
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
     monkeypatch.setattr(
-        "httpx.post", lambda *a, **k: _FakeResponse(_embedding_payload([[1.0] * 1024]))
+        "app.providers._bounded_post",
+        lambda *a, **k: _FakeResponse(_embedding_payload([[1.0] * 1024])),
     )
     emb = MistralEmbedder(dim=512)  # configured 512, model returns 1024
     with pytest.raises(ValueError, match="dim mismatch"):
@@ -94,7 +95,7 @@ def test_embedder_empty_input_makes_no_request(monkeypatch: pytest.MonkeyPatch) 
     def boom(*a, **k):
         raise AssertionError("should not call the API for empty input")
 
-    monkeypatch.setattr("httpx.post", boom)
+    monkeypatch.setattr("app.providers._bounded_post", boom)
     out = MistralEmbedder(dim=8).embed_documents([])
     assert out.shape == (0, 8)
 
@@ -107,7 +108,7 @@ def test_embedder_batches_large_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
         calls.append(len(json["input"]))
         return _FakeResponse(_embedding_payload([[1.0, 0.0] for _ in json["input"]]))
 
-    monkeypatch.setattr("httpx.post", fake_post)
+    monkeypatch.setattr("app.providers._bounded_post", fake_post)
     emb = MistralEmbedder(dim=2)
     out = emb.embed_documents([f"doc {i}" for i in range(MistralEmbedder.MAX_BATCH + 5)])
 
@@ -134,7 +135,7 @@ def test_llm_shapes_request_and_reads_usage(monkeypatch: pytest.MonkeyPatch) -> 
             }
         )
 
-    monkeypatch.setattr("httpx.post", fake_post)
+    monkeypatch.setattr("app.providers._bounded_post", fake_post)
     text, in_tok, out_tok = MistralLLM(model="mistral-large-latest").complete(
         system="sys", user="usr", max_tokens=128
     )
@@ -152,7 +153,7 @@ def test_llm_shapes_request_and_reads_usage(monkeypatch: pytest.MonkeyPatch) -> 
 def test_llm_tolerates_null_content(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
     monkeypatch.setattr(
-        "httpx.post",
+        "app.providers._bounded_post",
         lambda *a, **k: _FakeResponse({"choices": [{"message": {"content": None}}], "usage": {}}),
     )
     text, in_tok, out_tok = MistralLLM(model="m").complete(system="s", user="u", max_tokens=8)
@@ -170,7 +171,7 @@ def test_post_retries_on_429_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> N
             return _FakeResponse({}, status=429)
         return _FakeResponse({"ok": True})
 
-    monkeypatch.setattr("httpx.post", fake_post)
+    monkeypatch.setattr("app.providers._bounded_post", fake_post)
     resp = _post_with_retry("https://api.mistral.ai/v1/x", {}, {})
     assert resp.json() == {"ok": True}
     assert len(attempts) == 2
@@ -183,7 +184,7 @@ def test_post_does_not_retry_on_400(monkeypatch: pytest.MonkeyPatch) -> None:
         attempts.append(1)
         return _FakeResponse({}, status=400)
 
-    monkeypatch.setattr("httpx.post", fake_post)
+    monkeypatch.setattr("app.providers._bounded_post", fake_post)
 
     with pytest.raises(ProviderError):
         _post_with_retry("https://api.mistral.ai/v1/x", {}, {})
@@ -206,7 +207,7 @@ def test_expired_key_produces_actionable_error(monkeypatch: pytest.MonkeyPatch) 
         def __init__(self) -> None:
             super().__init__({"detail": "Your API key expired on 2026-11-21."}, status=401)
 
-    monkeypatch.setattr("httpx.post", lambda *a, **k: Unauthorized())
+    monkeypatch.setattr("app.providers._bounded_post", lambda *a, **k: Unauthorized())
     with pytest.raises(ProviderError) as info:
         MistralEmbedder(dim=2).embed_query("x")
 
@@ -219,14 +220,18 @@ def test_expired_key_produces_actionable_error(monkeypatch: pytest.MonkeyPatch) 
 
 def test_402_mentions_billing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MISTRAL_API_KEY", "k")
-    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse({}, status=402))
+    monkeypatch.setattr(
+        "app.providers._bounded_post", lambda *a, **k: _FakeResponse({}, status=402)
+    )
     with pytest.raises(ProviderError, match="credit"):
         MistralEmbedder(dim=2).embed_query("x")
 
 
 def test_404_points_at_model_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MISTRAL_API_KEY", "k")
-    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse({}, status=404))
+    monkeypatch.setattr(
+        "app.providers._bounded_post", lambda *a, **k: _FakeResponse({}, status=404)
+    )
     with pytest.raises(ProviderError, match=r"RAG_(LLM|EMBEDDING)_MODEL"):
         MistralLLM(model="nope").complete(system="s", user="u", max_tokens=8)
 
@@ -240,7 +245,7 @@ def test_provider_error_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
         calls.append(1)
         return _FakeResponse({}, status=401)
 
-    monkeypatch.setattr("httpx.post", fake_post)
+    monkeypatch.setattr("app.providers._bounded_post", fake_post)
     with pytest.raises(ProviderError):
         MistralEmbedder(dim=2).embed_query("x")
     assert len(calls) == 1
@@ -278,9 +283,23 @@ def test_mistral_truncated_empty_reply_is_a_provider_error(monkeypatch: pytest.M
         "usage": {"prompt_tokens": 10, "completion_tokens": 1024},
     }
     monkeypatch.setattr(
-        httpx,
-        "post",
+        __import__("app.providers", fromlist=["_bounded_post"]),
+        "_bounded_post",
         lambda *a, **k: httpx.Response(200, json=body, request=httpx.Request("POST", a[0])),
     )
     with pytest.raises(ProviderError, match="max_tokens"):
         MistralLLM("mistral-large-latest").complete(system="s", user="u", max_tokens=1024)
+
+
+def test_bounded_post_reads_a_complete_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+
+    import httpx
+    from app.providers import _bounded_post
+
+    @contextmanager
+    def stream(*args, **kwargs):
+        yield httpx.Response(200, json={"ok": True}, request=httpx.Request("POST", args[1]))
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    assert _bounded_post("https://provider.test", {}, {}).json() == {"ok": True}

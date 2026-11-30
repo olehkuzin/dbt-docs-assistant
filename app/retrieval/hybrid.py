@@ -112,9 +112,11 @@ class BM25Index:
         df = state.df.get(term, 0)
         return math.log(1 + (n - df + 0.5) / (df + 0.5))
 
-    def search(self, query: str, top_k: int) -> list[ScoredChunk]:
+    def search(
+        self, query: str, top_k: int, doc_ids: Sequence[str] | None = None
+    ) -> list[ScoredChunk]:
         state = self._state  # one consistent view for the whole search
-        if not state.chunks:
+        if not state.chunks or top_k < 1 or doc_ids == []:
             return []
         q_terms = tokenize(query)
         if not q_terms:
@@ -131,7 +133,9 @@ class BM25Index:
                     score += idf[term] * (f * (self.k1 + 1)) / (f + denom_norm)
             scores.append(score)
 
-        ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:top_k]
+        allowed = set(doc_ids) if doc_ids is not None else None
+        eligible = [i for i, c in enumerate(state.chunks) if allowed is None or c.doc_id in allowed]
+        ranked = sorted(eligible, key=lambda i: scores[i], reverse=True)[:top_k]
         return [
             ScoredChunk(
                 chunk=state.chunks[i],

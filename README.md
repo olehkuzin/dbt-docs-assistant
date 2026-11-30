@@ -1,333 +1,395 @@
-# Production RAG Service with Evaluation
+# dbt documentation RAG service
 
-A retrieval-augmented generation service that answers questions over the **dbt
-documentation** and returns **cited answers with abstention**. The point is not
-"chat with docs" — it is measured quality, production hygiene, and a data layer
-built for incremental change.
+A Python 3.12 service for retrieving dbt documentation and returning cited answers. It supports local offline providers and hosted Mistral providers, hybrid
+retrieval, incremental ingestion, and a reproducible evaluation harness.
 
-## Corpus
+The default `grounded` mode explains and translates the documentation into the
+requested language, with validated source references. Citation validation establishes
+attribution; it does not prove that each paraphrase is factually supported. Optional
+`strict` mode serves only excerpts matching the source text. `basic` mode skips
+citation validation and requires explicit API opt-in.
 
-The [`dbt-labs/docs.getdbt.com`](https://github.com/dbt-labs/docs.getdbt.com)
-documentation: **1,208 markdown/MDX files, ~1.1M words, 12 MB** (fetched with a
-sparse checkout of `website/docs`). Each file has YAML frontmatter and heavy MDX
-(JSX components, imports, admonitions), so parsing and cleaning are real work
-rather than a toy `read_text()`.
-
-Refresh the corpus:
+## Start locally
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse https://github.com/dbt-labs/docs.getdbt.com.git /tmp/dbt-docs
-cd /tmp/dbt-docs && git sparse-checkout set website/docs
-cp -r website/docs/* /path/to/rag-service/data/corpus/
-```
-
-## Architecture
-
-```
-Ingestion                                        Serving
-─────────                                        ───────
-docs ──► parse (frontmatter, MDX clean)          POST /ask
-     ──► structure-aware chunk (by heading)          │
-     ──► quality checks (empty/short/dup/meta)       ├─► vector search (cosine)
-     ──► embed (provider interface)                  ├─► BM25 keyword search
-     ──► incremental upsert by content hash          ├─► reciprocal rank fusion
-                                                     ├─► reranker (cross-encoder slot)
-                                                     └─► LLM with cite-or-abstain prompt
-                                                          ▼
-                                              answer + citations + found + usage
-```
-
-Every external dependency (embedder, LLM, reranker, vector store) sits behind a
-`Protocol`, so tests, eval variants and model comparisons swap implementations
-without touching call sites. Design decisions (incremental all-or-nothing
-ingestion, lock-free consistent reads, cite-or-abstain parsing) are explained in
-[ARCHITECTURE.md](ARCHITECTURE.md).
-
-| Layer | Implementation |
-|---|---|
-| Parsing | `python-frontmatter` + custom MDX/JSX cleaner |
-| Chunking | heading-path-aware sections, paragraph-boundary windows with overlap; `fixed` baseline for comparison |
-| Quality | drops empty / too-short / boilerplate / duplicate chunks; validates required metadata; reports *reasons* |
-| Incremental | per-document content hash in a persisted manifest; stale chunks deleted before re-index; deleted docs pruned |
-| Embeddings | `hash` (offline, deterministic default) and `mistral` (`mistral-embed`, 1024-dim) |
-| Vector store | `local` (numpy + JSON, persisted) and `qdrant` adapters |
-| Keyword | in-memory Okapi BM25 |
-| Fusion | reciprocal rank fusion (k=60) |
-| Rerank | `LexicalReranker` (offline IDF-overlap) — no hosted reranker wired |
-| LLM | `fake` (offline, extractive, never fabricates) and `mistral` (chat completions, JSON mode) |
-| Observability | structured trace per request: chunks, scores, stage counts, latency, tokens, cost → `data/index/traces.jsonl` + `GET /traces` |
-
-## Quick start
-
-Runs on one machine — no cloud, no managed services.
-
-```bash
-make install            # uv venv + editable install
-make corpus             # fetch the dbt docs into data/corpus (gitignored)
-cp .env.example .env    # then set MISTRAL_API_KEY
-rm -rf data/index && make ingest   # ~9.3k chunks, a few seconds
+make install                         # locked project and development dependencies
+cp .env.example .env                 # offline hash/fake defaults
+# Fetch an explicitly selected upstream commit; requires network access.
+DBT_DOCS_REVISION=<full-40-character-commit> make corpus
+make ingest                          # offline with the example settings
 make ask
 ```
 
-Serve it:
+The corpus is the `website/docs` subtree of
+[dbt-labs/docs.getdbt.com](https://github.com/dbt-labs/docs.getdbt.com).
+Fetching publishes a clean snapshot, removes upstream deletions, records the
+commit in `.source.json`, and coordinates with ingestion through a process lock.
+The local corpus used for the results below contains 1,208 Markdown/MDX files.
+
+Generate two different credentials, each at least 24 characters, and set
+`RAG_API_KEY` and `RAG_ADMIN_API_KEY` in `.env` before serving:
 
 ```bash
-.venv/bin/uvicorn app.main:app --reload     # http://localhost:8000/docs
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+Generate each credential separately. The query credential authorizes `/ask`;
+the admin credential also authorizes `/ingest` and `/traces`. Missing credentials
+fail closed. CLI commands operate directly on the local index and do not require
+API credentials.
 
 ```bash
-curl -X POST localhost:8000/ask -H 'content-type: application/json' \
-     -d '{"question": "What are the five built-in materializations in dbt?", "top_k": 5}'
+curl localhost:8000/ask \
+  -H "Authorization: Bearer $RAG_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"What is an incremental model?"}'
+
+curl localhost:8000/ingest \
+  -H "Authorization: Bearer $RAG_ADMIN_API_KEY" \
+  -H 'Content-Type: application/json' -d '{}'
 ```
 
-Or with Docker Compose (no Qdrant needed — the local store is the default):
+The shell variables in these examples must be exported into your shell; the
+application's dotenv loader does not export values into its parent shell.
+
+## Run both models locally with Ollama
+
+From this checkout, start the complete local stack with:
+
+```bash
+make install-ui  # once: install the React frontend (Node 24.15+ LTS or 26+ required)
+make run-local
+```
+
+The launcher uses `grounded` answer mode, including when an older `.env` selects
+`strict`. Ask, for example, `How do incremental models work? Answer in Russian`.
+After updating the code, stop the running stack with Ctrl+C, run `make run-local`
+again, and submit a new question. Existing indexes are reused. For verbatim source
+excerpts instead, run `.venv/bin/python -m scripts.run_local --answer-mode strict`.
+
+This starts Ollama if needed, downloads missing models, updates the local index,
+and serves **Docs Assistant at http://127.0.0.1:8501**. The new React/TypeScript
+frontend follows the four pages in `design/Docs Assistant (1).html`:
+
+- **Ask:** conversational answers, follow-up questions, language selection,
+  Markdown/code, inspectable source passages, retrieval controls, and chat export.
+- **Evaluation:** saved metrics, variant comparisons, and an offline evaluation
+  runner. The runner uses hash/fake providers and a separate index; it does not
+  evaluate Qwen's reasoning or translation and makes no paid provider calls.
+- **Traces:** real request outcomes, retrieval stages, timing, tokens, and errors.
+  Content remains redacted by default; the current server process supplies recent traces.
+- **Index:** current document/chunk counts, provider details, ingestion history,
+  incremental updates, and an explicit full-rebuild action.
+
+The first startup builds the embedding index; later starts reuse it. The local
+Vite server proxies the API and supplies query/admin credentials in its Node process,
+so no keys are embedded in the browser bundle. It listens only on loopback and
+rejects cross-origin browser API requests. Connection settings accept keys held
+only in browser memory when you run the frontend separately.
+
+Recent conversation turns live in this browser tab's session storage and survive
+refreshes. At most ten exchanges are retained; a **New conversation** action clears
+them. The API receives up to six recent successful messages within a 6,000-byte
+history budget. Previous user questions help retrieve follow-up context; previous
+assistant answers are conversation context, never source evidence. Source IDs are
+scoped to each answer and resolved against that answer's validated citations.
+No key is placed in a browser URL, chat export, or browser storage.
+
+Press Ctrl+C in the terminal to stop the frontend and API together. An Ollama server
+started by the launcher is stopped too; an existing Ollama server is left running.
+The API remains available at **http://127.0.0.1:8000/docs**. To run just the API use
+`.venv/bin/python -m scripts.run_local --api-only`; to attach only the frontend to
+an already-running API, use `make ui`.
+
+The launcher uses localhost-only demo API keys unless keys are already exported in
+your shell. Existing dotenv provider settings are overridden for the launched local
+processes; `.env` and existing Mistral indexes are preserved. To select your other
+installed chat model, run `.venv/bin/python -m scripts.run_local --chat-model qwen3.8:27b`.
+
+For a built deployment, run `make build-ui`; FastAPI then serves the static app at
+**http://127.0.0.1:8000/app/**, with same-origin `/api` routes. Enter API keys using
+Connection settings. The Docker build includes this compiled frontend automatically.
+Vite is used only for local development. Node is not needed in the runtime image.
+The previous Streamlit UI is available with `make streamlit` after installing
+`requirements-ui.txt`; it is no longer the default.
+
+The equivalent manual setup is below.
+
+Ollama can serve your installed Qwen chat model and a separate semantic embedding
+model. The local setup below uses `qwen3.6:latest` for answers and
+[`qwen3-embedding:0.6b`](https://ollama.com/library/qwen3-embedding:0.6b) for
+1024-dimensional embeddings. Both run on your machine after the initial model
+pull. No Mistral key or extra Python dependency is required.
+
+Start Ollama in one terminal (skip this if the Ollama app/server is already running):
+
+```bash
+ollama serve
+```
+
+In a second terminal, download the embedding model and launch the service:
+
+```bash
+cd /Users/oleh.kuzin/Desktop/own/rag-service
+ollama pull qwen3-embedding:0.6b
+
+export RAG_EMBEDDING_PROVIDER=ollama
+export RAG_EMBEDDING_MODEL=qwen3-embedding:0.6b
+export RAG_EMBEDDING_DIM=1024
+export RAG_LLM_PROVIDER=ollama
+export RAG_LLM_MODEL=qwen3.6:latest
+export RAG_OLLAMA_URL=http://127.0.0.1:11434
+export RAG_INDEX_DIR=data/index_ollama
+# These credentials protect the local RAG HTTP API, not the models.
+export RAG_API_KEY=local-query-key-1234567890
+export RAG_ADMIN_API_KEY=local-admin-key-1234567890
+
+.venv/bin/python -m scripts.ingest_cli ingest
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Choose a chat-model tag from `ollama list`; `qwen3.8:27b` is another installed option
+on this workstation. Chat and embedding models have different jobs and cannot be
+substituted for each other. Use the same embedding model for ingestion and queries.
+The separate `data/index_ollama` directory preserves existing indexes. After
+replacing an Ollama model under the same tag, explicitly re-ingest with `--force`.
+
+Qwen embedding queries use the model's retrieval instruction format; documents
+remain unprefixed. Inputs exceeding the embedding model's context fail rather than
+being silently truncated. Readiness checks that the configured embedding and chat
+models are installed with the required capabilities. Chat requests disable thinking,
+request JSON, and reserve input/output context explicitly. The default grounded
+mode supports cited explanations and translations; strict mode requires source excerpts.
+
+To measure local retrieval while keeping answer generation deterministic:
+
+```bash
+.venv/bin/python -m eval.run_eval --embedder ollama --llm fake \
+  --embedding-model qwen3-embedding:0.6b --embedding-dim 1024
+# To evaluate your local chat model too, add --llm ollama --llm-model qwen3.6:latest.
+```
+
+## API behavior and limits
+
+| Endpoint | Access | Behavior |
+|---|---|---|
+| `POST /ask` | Query or admin bearer key | Question, optional `top_k` (1–20), `hybrid`, `rerank`, and `prompt_variant` |
+| `POST /ingest` | Admin bearer key | Incremental by default; optional `force` and positive `limit` |
+| `GET /traces?limit=20` | Admin bearer key | Redacted recent traces and statistics; limit 0–500 |
+| `GET /health` | Public | Process liveness; does not contact external providers |
+| `GET /ready` | Public | 503 until the index and required credentials/backend are available |
+
+`/ready` checks configuration and the active Qdrant collection when applicable;
+it does not make billable model calls or validate Mistral account credit.
+
+An omitted `top_k` uses `RAG_DEFAULT_TOP_K`. Answers include `found`, citations,
+retrieved ranks, stage latency, usage, and a trace ID. Abstentions always have empty
+answer text, including CLI output. Unknown citations, malformed schemas, and
+non-finite confidence are rejected. The default `grounded` mode allows synthesis
+and translation, requires source references, and normalizes common citation formats.
+If there are no inline references, a valid response-wide citation array supplies
+the attribution. Mixed inline attribution must cover every paragraph. These checks
+do not measure semantic entailment; inspect the cited sources when accuracy matters.
+
+Optional `strict` mode additionally checks each paragraph against source text.
+After a validation failure it can select up to two source IDs and construct an
+answer from the original passages. Grounded mode instead retries the original
+question, preserving its requested language. Genuine model abstentions are never
+overridden. Set `RAG_GENERATION_REPAIR_ATTEMPTS=0` to disable the extra call.
+The API exposes `answer_status` and `validation_error`, so model-format failures
+are distinguishable from insufficient evidence or an empty context. The frontend
+shows these separately and lets you inspect retrieved passages even without an answer.
+Basic prompts require `RAG_ALLOW_BASIC_API=true` and skip citation validation.
+
+Defaults allow eight concurrent queries and 60 queries per minute per shared
+index across worker processes. Excess work returns 429 immediately. Concurrent
+ingestion returns 409. Request bodies are limited to 16 KiB; queries have a
+90-second deadline and ingestion a 1,800-second deadline. Provider reads check
+cooperative deadlines between response chunks and retries. Socket operations have
+bounded timeouts; worker capacity remains leased until the operation finishes,
+including after HTTP cancellation. Do not remove coordination files while workers
+are running.
+
+Context packing uses the UTF-8 byte count as a conservative input budget, including
+instructions, the question, headings, and source text. `RAG_MAX_CONTEXT_TOKENS`
+defaults to 12,000. Set a budget appropriate to the selected model and reserve its
+output-token allowance separately.
+
+## Index publication and migration
+
+`data/index/index.npz` contains vectors, payloads, the document manifest, embedding
+identity, ingestion fingerprint, and generation ID. It is written to a unique
+temporary file, flushed, fsynced, and published through one atomic rename. A
+failed pre-publication write leaves both live retrieval and persisted state intact.
+Readers retain one immutable vector/BM25 pair, and workers discover external
+commits before their next query.
+
+A process lock serializes writers before reloading the authoritative snapshot.
+The index directory and its parent coordination files must reside on a shared
+local POSIX filesystem for all workers and CLI processes. Separate machines and
+filesystems without reliable `flock`/atomic rename are unsupported. Keep corpus
+and index directories separate and non-overlapping.
+
+Change detection includes cleaned content, title, metadata, chunk settings,
+embedding configuration, and pipeline version. Missing archives rebuild from
+source without relying on stale manifests. Unavailable, unreadable, symlinked,
+or completely empty corpus snapshots abort ingestion instead of pruning the index.
+An intentional full reset requires a new index directory. Successful deletion of
+individual source files is reflected on the next complete ingestion.
+
+Existing split-file indexes and incompatible/corrupt archives are preserved under
+unique sibling `index.stale-*` paths. **The new pipeline requires re-ingestion.**
+Do not delete the old index: retain it as a rollback copy. Startup and query paths
+do not make paid embedding calls. A quarantine rename failure preserves the
+original and reports the filesystem error.
+
+```bash
+# After reviewing provider settings, rebuild explicitly:
+make ingest
+```
+
+For a rollback, run the previous code against its preserved legacy directory.
+Changing `RAG_INDEX_DIR` to a new directory is also suitable for parallel migration.
+
+## Parsing and retrieval
+
+The cleaner protects fenced and inline code before removing MDX markup. Chunk
+ranges refer exactly to the cleaned document. IDs hash the complete relative path,
+including its suffix. Dense embeddings and reranking include the title and heading
+hierarchy. BM25 applies document restrictions before selecting candidates, and an
+empty allowlist returns no results.
+
+`RAG_CHUNK_MAX_CHARS=1800` is a paragraph/window target. Code blocks stay intact up
+to `RAG_CHUNK_HARD_MAX_CHARS=32000`; larger blocks fail ingestion with an actionable
+error. Files above `RAG_MAX_DOCUMENT_BYTES=2000000` also fail ingestion. Concise
+source chunks are retained with a quality warning instead of silently discarded.
+
+Hybrid retrieval merges vector and BM25 results using reciprocal rank fusion.
+The lexical reranker remains opt-in (`RAG_ENABLE_RERANK=false`). It is a deterministic
+stand-in for a cross-encoder; measure it on your workload before enabling it.
+
+## Hosted providers and Docker
+
+Mistral calls cost money. Configure these values explicitly before ingestion:
+
+```dotenv
+MISTRAL_API_KEY=...
+RAG_EMBEDDING_PROVIDER=mistral
+RAG_EMBEDDING_MODEL=mistral-embed
+RAG_EMBEDDING_DIM=1024
+RAG_LLM_PROVIDER=mistral
+RAG_LLM_MODEL=mistral-large-latest
+```
+
+Choose a versioned model ID when reproducibility is required. The default alias
+may change upstream. `RAG_LLM_MAX_TOKENS=4096` includes reasoning tokens for models
+that use them. Provider errors are recorded in traces; HTTP responses expose a
+generic error rather than provider payloads. Dotenv parsing uses `python-dotenv`,
+with existing environment variables taking precedence.
 
 ```bash
 docker compose up --build
 ```
 
-The compose index volume starts empty, so `/ask` returns 503 until the first
-ingestion. Run `make corpus` beforehand (compose mounts `data/corpus`), set
-`MISTRAL_API_KEY` in `.env`, then index once:
+Compose binds to localhost, requires separate API credentials, and defaults to
+hash/fake providers. Set provider variables and `MISTRAL_API_KEY` for hosted models.
+The image installs the same locked dependencies as CI and runs as a non-root user.
+The named volume mounts `/app/data` so index, locks, quotas, and traces are shared;
+the corpus has a nested read-only bind mount. Existing Compose users should back up
+the old index volume before changing its mount layout, then rebuild into the new
+layout. The container liveness check uses `/health`; traffic readiness uses `/ready`. `/ready` includes a human-readable
+`warning` identifying an empty index, a missing model, or an Ollama connection failure.
+
+On the first Docker run, its named volume starts with an empty index even if
+`make run-local` previously indexed the docs on the host. Initialize it with:
 
 ```bash
-curl -X POST localhost:8000/ingest
+docker compose exec api python -m scripts.ingest_cli ingest
 ```
+
+Wait for ingestion to finish, then open `http://localhost:8000/app/` and enter the
+actual `RAG_API_KEY` and `RAG_ADMIN_API_KEY` values from `.env` in Connection settings.
+Generated credentials differ from example keys. An HTTP 401 from `/api/workspace`
+means browser authorization is missing or invalid; it does not mean the API process
+is down. The frontend displays authorization failures separately from readiness.
+
+
+Qdrant uses the supported [REST query API](https://api.qdrant.tech/api-reference/search/query-points)
+over HTTPX; no `qdrant-client` dependency
+is required. Configure `RAG_VECTOR_STORE=qdrant`, `RAG_QDRANT_URL`, and optionally
+`RAG_QDRANT_API_KEY`. Each commit stages a new collection, waits for acknowledged
+uploads and validates the count before publishing the local archive pointer.
+Model identity and dimension are validated by the archive; collection names bind
+to that identity and generation. All workers still need the shared local index
+and coordination directory. Old collections remain available to in-flight readers;
+after draining workers, remove retired collections explicitly. Missing or incomplete
+active collections are rebuilt on the next ingestion.
+
+## Observability
+
+Traces include successful queries and failures. Question and answer contents are
+redacted by default; `RAG_TRACE_CONTENT=true` explicitly enables sensitive content
+logging. Files rotate at 5 MB with three backups by default. File logging failure
+increments `dropped_logs` and does not fail answer delivery.
+
+`cost_usd` is an approximate estimate for a successful LLM completion only. It
+excludes embeddings, retries, failed completions, and ingestion. The response and
+report include this scope; it is not a billing ledger. Offline and unknown-price
+models report `null`. Errors are distinct from genuine model abstentions.
+
+## Evaluation and verification
 
 ```bash
-make install          # uv venv + editable install
-make corpus           # fetch the dbt docs into data/corpus (gitignored)
-make ingest           # parse → chunk → QC → embed → upsert
-make ask              # interactive question
-make test             # 116 tests
-make eval             # run all evaluation variants
-.venv/bin/uvicorn app.main:app --reload
+make test
+make lint
+make typecheck
+.venv/bin/ruff format --check .
+make eval
+.venv/bin/python -m eval.run_eval --k 5 --min-hit 0.3 --max-errors 0
 ```
 
-Defaults run **fully offline**: `hash` embeddings + `fake` LLM, no API keys, so
-tests and the eval harness work anywhere.
+There are 253 offline backend/client tests, five optional legacy Streamlit tests,
+and 12 React frontend tests. `make test-ui` runs the frontend checks.
+They cover transaction failures, malformed archives,
+process locks, credential boundaries, quota exhaustion, source matching, provenance,
+provider contracts, and evaluation failure handling. Wheel imports and `rag-ingest`
+are also checked from outside the checkout. CI runs a deterministic smoke evaluation,
+a locked-dependency vulnerability scan, wheel installation, Docker build, and an
+opt-in live Qdrant integration check. The default pytest suite makes no network calls.
 
-### Using Mistral (local, real models)
+Evaluation settings are isolated from dotenv and environment variables. Reports
+record dataset/corpus hashes and settings. `--k` controls actual retrieval and
+context depth. Failed calls count as failures, not abstentions; rejected answers
+score as empty. Errors are serialized and cause a nonzero exit by default. The
+built-in corpus has 19 labeled questions, including five unanswerable questions;
+this is too small for statistical performance claims. The smoke fixture exercises
+CI plumbing, not production relevance quality.
 
-Copy `.env.example` to `.env` and set one key:
+### Offline results on the local 1208 document corpus
 
-```bash
-MISTRAL_API_KEY=...
-RAG_EMBEDDING_PROVIDER=mistral   RAG_EMBEDDING_MODEL=mistral-embed   RAG_EMBEDDING_DIM=1024
-RAG_LLM_PROVIDER=mistral         RAG_LLM_MODEL=mistral-large-latest
-```
-
-`mistral-large-latest` currently resolves to `mistral-large-4`, a reasoning
-model: it emits thinking before the answer, and those tokens count against
-`RAG_LLM_MAX_TOKENS` (default 4096). With too small a budget it can run out
-before answering; that is reported as a provider error, not as an abstention.
-Requests pin `temperature=0, top_p=1` (Mistral rejects greedy decoding with any
-other `top_p`).
-
-Then rebuild the index — **the dimension changes from 512 to 1024**, so the old
-index must be discarded:
-
-```bash
-rm -rf data/index && make ingest && make ask
-make eval-mistral      # real-provider evaluation
-```
-
-Switching provider/model without re-ingesting is caught rather than silently
-producing garbage: the store records `provider:model` and the vector dimension
-in `data/index/index_meta.json`. On a mismatch it **quarantines** the old index
-(moves it to `data/index.stale-<timestamp>`) and starts empty, printing a
-warning, so `make ingest` can rebuild. It deliberately does not raise: raising at
-load time would make the recommended remedy impossible, because ingest loads the
-store too.
-
-Provider keys are read from `os.environ`, not via `Settings`, so `.env` is
-exported into the environment at startup; a key that exists only in `.env` is
-otherwise invisible. Real environment variables take precedence over `.env`.
-
-Provider failures are reported as a single actionable message rather than a
-traceback, e.g.:
-
-```
-401 from https://api.mistral.ai/v1/embeddings
-  detail: Your API key expired on 2026-11-21.
-  MISTRAL_API_KEY is missing, invalid, or expired.
-  Check the key at https://console.mistral.ai/ ...
-```
-
-Mistral calls retry on 429/5xx and transport errors with exponential backoff, and
-the chat client uses `response_format=json_object` so strict-mode parsing is
-reliable rather than best-effort.
-
-## API
-
-```http
-POST /ask
-{ "question": "string", "top_k": 5,
-  "hybrid": true, "rerank": true, "prompt_variant": "strict" }   # last three optional
-```
-```json
-{ "answer": "string",
-  "found": true,
-  "confidence": 0.0,
-  "citations": [{ "doc": "...", "section": "...", "chunk_id": "...", "score": 0.0 }],
-  "retrieved": [{ "chunk_id": "...", "doc": "...", "section": "...", "score": 0.0, "rank": 1 }],
-  "latency_ms": 0, "retrieval_latency_ms": 0,
-  "usage": { "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0 },
-  "trace_id": "...", "prompt_variant": "strict" }
-```
-
-`POST /ingest` (incremental by default, `{"force": true}` re-indexes everything),
-`GET /health`, `GET /traces`.
-
-Incremental ingestion converges: the first run over the full corpus indexes 9,344
-chunks from 1,198 documents in ~2.9s, and every subsequent run processes 0
-documents. A run is all-or-nothing: changed documents are embedded first and
-applied to the store in one swap, so a provider failure mid-run (an expired key,
-exhausted retries) leaves the index exactly as it was, and queries served during
-ingestion always see a consistent index. A persisted manifest records each document version independently of
-its chunks, so documents that yield zero valid chunks are not reprocessed on
-every run, and documents deleted from the corpus are pruned from the index.
-
-Abstention is a first-class outcome: strict mode requires every claim to cite a
-retrieved chunk, and an answer with no resolvable citation is downgraded to
-`found: false` rather than served.
-
-## Evaluation
-
-`eval/dataset.jsonl` holds 19 labelled questions: fact lookup, multi-chunk
-synthesis, paraphrases, and 5 unanswerable questions (26%) that must trigger
-abstention. Retrieval is scored against gold document paths.
-
-Metrics: recall@k, hit@k, MRR, nDCG@k (retrieval); token F1 and keyword coverage
-vs reference answers (generation); citation accuracy (cited chunks that come from
-gold docs); abstention rate on unanswerable questions; p50/p95 latency and cost
-per query.
-
-Reproduce with `make eval` (writes `eval/reports/latest.{json,md}`).
-
-### Results (k=5, 1,208-doc corpus)
-
+<!-- evaluation-results:start -->
 | variant      |   recall@k |      hit@k |        MRR |     nDCG@k |         F1 |     kw cov |   cite acc | answer rate |    abstain |     p95 ms |     cost/q |
 |--------------|------------|------------|------------|------------|------------|------------|------------|------------|------------|------------|------------|
-| baseline     |      0.286 |      0.357 |      0.226 |      0.228 |      0.076 |      0.208 |      0.143 |      1.000 |      0.000 |        0.4 |        n/a |
-| +chunking    |      0.357 |      0.429 |      0.234 |      0.258 |      0.134 |      0.196 |      0.143 |      1.000 |      0.000 |        0.5 |        n/a |
-| +hybrid      |      0.536 |      0.571 |      0.404 |      0.432 |      0.128 |      0.268 |      0.357 |      1.000 |      0.000 |        7.8 |        n/a |
-| +rerank      |      0.536 |      0.571 |      0.348 |      0.386 |      0.107 |      0.325 |      0.214 |      1.000 |      0.000 |        8.7 |        n/a |
-| strict       |      0.536 |      0.571 |      0.348 |      0.386 |      0.107 |      0.325 |      0.214 |      1.000 |      0.000 |        8.6 |        n/a |
+| baseline     |      0.286 |      0.357 |      0.274 |      0.250 |      0.084 |      0.218 |      0.214 |      1.000 |      0.000 |        0.3 |        n/a |
+| +chunking    |      0.286 |      0.357 |      0.357 |      0.302 |      0.077 |      0.161 |      0.357 |      1.000 |      0.000 |        0.6 |        n/a |
+| +hybrid      |      0.464 |      0.500 |      0.363 |      0.385 |      0.129 |      0.325 |      0.286 |      1.000 |      0.000 |       10.6 |        n/a |
+| +rerank      |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.4 |        n/a |
+| grounded     |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.4 |        n/a |
+| strict       |      0.607 |      0.643 |      0.411 |      0.441 |      0.128 |      0.373 |      0.286 |      1.000 |      0.000 |       11.1 |        n/a |
 
-Cost shows `n/a` under the offline stub: its token counts are synthetic, so
-pricing them produced a fabricated figure. Real costs appear with `--llm mistral`.
+The updated extraction and contextual embedding pipeline reaches recall@5 **0.607**
+and hit@5 **0.643** with hybrid retrieval plus lexical reranking. Hybrid alone
+reaches 0.464 and 0.500. Structure-aware chunking alone does not improve recall on
+this small dataset. Reranking improves ranking in this run, but remains opt-in
+until validated on a larger representative workload. The earlier audited pipeline
+reached recall@5 0.536 at its best. Latency is machine-dependent.
 
-Each row adds one stage to the row above. Headline: **recall@5 0.286 → 0.536
-(+87%)** and **hit@5 0.357 → 0.571** from structure-aware chunking + hybrid
-retrieval. Reranking adds no recall on top of that (see below).
+Corpus SHA-256: `18f64daee34aafc68d434d3a6d3df106ff631f5c896883278c30bfcb9eca98ae`.
+Dataset SHA-256: `4fa43ec895f627b393e220fc850354ce3f09acfce500502d1a8f9de83b36a641`.
+<!-- evaluation-results:end -->
 
-nDCG@k counts each gold document once, at its first rank. An earlier version
-credited every retrieved chunk of a gold doc, which inflated the column (e.g.
-+hybrid 0.513, now 0.432); the other columns were unaffected.
-
-### Honest reading of these numbers
-
-These are **retrieval-focused** results from the offline defaults (`hash`
-embedder + `fake` LLM), and the generation columns are weak by construction.
-Cost is `n/a` under the offline stub by design: its token counts are synthetic,
-so reporting a dollar figure would be invented.
-
-- The default `fake` LLM is an **extractive stub** — it echoes the top chunk, so
-  F1/keyword coverage measure *retrieval* quality, not model quality. Real F1
-  requires `RAG_LLM_PROVIDER=mistral` and an API key (`make eval-mistral`).
-- The default `hash` embedder is a token-hash bag-of-words, **not a semantic
-  model**. Recall numbers are therefore a conservative lower bound; a hosted
-  embedder should lift every retrieval row.
-- Abstention on unanswerable questions is 0.0: the stub answers whenever any
-  context is retrieved, and retrieval always returns something. (An earlier 0.2
-  here was a parser bug, not abstention: a JSON answer containing a ```` ```sql ````
-  block was mis-parsed and counted as abstaining.) The harness verifies the
-  abstention plumbing; measuring abstention itself needs a real model.
-- The dataset is 19 questions — enough to exercise every metric and catch
-  regressions, too small to claim statistical significance (one question moves
-  recall@5 by ~7 points). Scaling to 100–150 is the first next step, and the 5
-  unanswerable questions are deliberately easy (absurd premises); *near-miss*
-  abstention is the case a real model actually fails.
-- Reranking leaves recall@5 unchanged (0.536) and lowers MRR (0.404 → 0.348),
-  nDCG@5 (0.432 → 0.386) and citation accuracy (0.357 → 0.214) versus +hybrid.
-  The offline lexical reranker is a net negative here, yet it is on by default
-  (`RAG_ENABLE_RERANK=true`); a real cross-encoder has to show a gain before that
-  default is justified.
-
-The pipeline, metrics, and experiment structure are real; the *model* is a
-placeholder so everything runs without keys.
-
-## Tests
-
-116 tests, no network, no API keys, no Docker (`pytest`, ~2s):
-
-- **ingestion** — MDX cleaning, frontmatter, heading-aware chunking, chunk-id
-  stability, oversized splitting, QC rules (short/duplicate/missing metadata),
-  incremental skip, changed-doc replacement without leftovers, zero-chunk
-  convergence, pruning of deleted documents, all-or-nothing runs (a provider
-  failure mid-ingest leaves store and manifest untouched), and fence awareness
-  (code blocks never split; `#` inside a fence is not a heading; `~~~` fences
-  supported)
-- **retrieval** — BM25 ranking, RRF agreement, store upsert/persist/delete,
-  reranker ordering, stage toggles, doc filtering, index-integrity guards
-  (dimension mismatch, provider switch, torn write), atomic `replace_docs`, and
-  a reader/writer stress test that searches while the index is rewritten
-- **generation** — context numbering, strict/basic prompts, fenced-JSON parsing,
-  citation resolution, unknown-citation filtering, confidence clamping,
-  abstention on bad JSON and on citation-less answers, and JSON answers that
-  themselves contain code fences
-- **providers** — Mistral request shaping, response index ordering, L2
-  normalisation, dimension validation, batching, key handling, retry-on-429 vs
-  fail-fast-on-400, usage plumbing (all via mocked HTTP)
-- **api** — health, 503 before ingest, ingest→ask, validation (422), per-request
-  feature overrides without leaking into the singleton, trace recording,
-  incremental ingest, abstained answers served without text, and a concurrency
-  test proving a slow provider does not serialize requests
-- **eval** — recall@k / hit@k / MRR / nDCG / token-F1 / keyword coverage /
-  aggregation / abstention wiring / pricing, nDCG crediting each gold doc once,
-  eval settings pinned independently of `.env`, plus dataset integrity checks
-  (unique ids, gold docs exist on disk, unanswerable ratio in band)
-
-CI (`.github/workflows/ci.yml`) runs ruff, format check, `mypy --strict`, the test
-suite with coverage, and builds the Docker image on every push.
-
-## Repository layout
-
-```
-app/
-  api/            routes + Pydantic schemas
-  retrieval/      store (local/qdrant), bm25+rrf, pipeline
-  generation/     prompts, parsing, citations, abstention
-  ingestion/      parser, chunker, quality, incremental indexer
-  observability/  tracing, cost estimation
-  providers.py    embedder / llm / reranker interfaces + implementations
-  service.py      composition root
-eval/             dataset.jsonl, run_eval.py, reports/
-tests/            116 tests
-scripts/          ingest_cli.py, fetch_corpus.sh
-Dockerfile · docker-compose.yml · .github/workflows/ci.yml · Makefile
-ARCHITECTURE.md   design and rationale · CLAUDE.md   guidance for coding agents
-```
-
-## Limitations and next steps
-
-1. **Real models** — Mistral is wired; run `make eval-mistral` to replace the
-   placeholder generation numbers with genuine ones.
-2. **Bigger eval set** — 100–150 questions, with inter-annotator checks on the
-   gold documents; add an LLM-as-judge faithfulness metric.
-3. **Real reranker** — `bge-reranker` or a Mistral-compatible rerank API to
-   confirm the MRR regression seen with the lexical stand-in disappears.
-4. **Tracing** — Langfuse/OTel adapter behind the existing `Tracer` interface;
-   the record shape is already defined.
-5. **Stretch** — query decomposition for multi-hop questions, semantic caching,
-   scheduled re-ingestion, and an MCP `search_docs` server over this corpus.
-
-Known gaps: no `pre-commit` config (CI runs the same checks); no faithfulness /
-LLM-as-judge metric yet — `citation_accuracy` measures whether a cited chunk
-came from a gold document, **not** whether the answer is supported by the text
-it cites.
-
-Scope: **local / single-machine deployment only.** There is no cloud deployment,
-autoscaling or managed secrets story here, by choice. Docker Compose is the
-supported way to run it; the local numpy vector store is the default.
+These use hash embeddings and an extractive fake LLM. Generation scores measure
+retrieval and extraction, not hosted-model reasoning. The fake LLM answers whenever
+context exists, so its unanswerable abstention rate remains zero. Real-model
+abstention and near-miss questions require a separate paid evaluation.

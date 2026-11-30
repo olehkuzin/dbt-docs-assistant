@@ -1,0 +1,4 @@
+# The frontend is installed separately so backend-only installs stay small.
+streamlit==1.56.0
+httpx==0.28.1
+python-dotenv==1.2.4

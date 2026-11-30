@@ -26,6 +26,7 @@ class Chunk:
     def to_payload(self) -> dict[str, Any]:
         """Flat metadata dict stored alongside the vector."""
         return {
+            **self.metadata,
             "chunk_id": self.chunk_id,
             "text": self.text,
             "doc_id": self.doc_id,
@@ -37,7 +38,6 @@ class Chunk:
             "char_start": self.char_start,
             "char_end": self.char_end,
             "content_hash": self.content_hash,
-            **self.metadata,
         }
 
     @classmethod
@@ -98,3 +98,9 @@ class ParsedDocument:
     text: str
     content_hash: str
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def embedding_text(chunk: Chunk) -> str:
+    """Use the same contextual representation for dense indexing and reranking."""
+    heading = " > ".join(chunk.heading_path) or chunk.section
+    return f"{chunk.title}\n{heading}\n{chunk.metadata.get('doc_description', '')}\n{chunk.text}"

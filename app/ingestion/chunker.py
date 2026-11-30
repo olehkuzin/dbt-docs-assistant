@@ -36,13 +36,18 @@ def _fence_state_flags(lines: list[str]) -> list[bool]:
         match = _FENCE_OPEN_RE.match(line)
         if fence is None:
             if match:
-                fence = match.group(1)[0] * 3
+                fence = match.group(1)
                 inside.append(True)  # the opening fence itself
             else:
                 inside.append(False)
         else:
             inside.append(True)
-            if match and match.group(1).startswith(fence):
+            if (
+                match
+                and match.group(1)[0] == fence[0]
+                and len(match.group(1)) >= len(fence)
+                and not line[match.end() :].strip()
+            ):
                 fence = None
     return inside
 
@@ -98,7 +103,9 @@ def _split_sections(text: str) -> list[tuple[tuple[str, ...], int, str, int]]:
         nonlocal index
         body = "\n".join(current_lines).strip()
         if body:
-            sections.append((current_path, start, body, index))
+            original = "\n".join(current_lines)
+            trimmed = len(original) - len(original.lstrip())
+            sections.append((current_path, start + trimmed, body, index))
             index += 1
 
     for line, fenced in zip(lines, in_fence, strict=True):
@@ -123,53 +130,52 @@ def _split_sections(text: str) -> list[tuple[tuple[str, ...], int, str, int]]:
 
 
 def _window(body: str, max_chars: int, overlap: int) -> list[tuple[int, str]]:
-    """Split an oversized body into overlapping windows on paragraph boundaries.
+    """Preserve exact source slices; prefer paragraph and whitespace boundaries.
 
-    Paragraph boundaries come from a fence-aware splitter, so code blocks are
-    never cut in half. Overlap also snaps to block boundaries for that reason.
+    Fenced blocks remain whole. The separate hard limit rejects blocks that
+    cannot fit the configured provider budget, rather than silently truncating SQL.
     """
-    if len(body) <= max_chars:
-        return [(0, body)]
-
     blocks = _split_code_safe(body)
-    if not blocks:
-        return [(0, body)]
-
-    windows: list[tuple[int, str]] = []
-    buf: list[str] = []
-    buf_len = 0
+    spans: list[tuple[int, int]] = []
     cursor = 0
-    window_start = 0
-
     for block in blocks:
-        plen = len(block) + 2
-        # A single block larger than the budget cannot be split without cutting
-        # a fence or a statement; emit it whole rather than truncate it.
-        if plen > max_chars and not buf:
-            windows.append((cursor, block.strip()))
-            cursor += plen
-            window_start = cursor
-            continue
-
-        if buf and buf_len + plen > max_chars:
-            windows.append((window_start, "\n\n".join(buf).strip()))
-            overlap_buf: list[str] = []
-            overlap_len = 0
-            for prev in reversed(buf):
-                if overlap_len + len(prev) + 2 > overlap:
-                    break
-                overlap_buf.insert(0, prev)
-                overlap_len += len(prev) + 2
-            buf = overlap_buf
-            buf_len = overlap_len
-            window_start = max(cursor - overlap_len, 0)
-
-        buf.append(block)
-        buf_len += plen
-        cursor += plen
-
-    if buf:
-        windows.append((max(window_start, 0), "\n\n".join(buf).strip()))
+        start = body.index(block, cursor)
+        end = start + len(block)
+        cursor = end
+        if len(block) <= max_chars or _FENCE_OPEN_RE.match(block):
+            spans.append((start, end))
+        else:
+            part = start
+            while part < end:
+                stop = min(part + max_chars, end)
+                if stop < end:
+                    boundary = max(
+                        body.rfind(" ", part + max_chars // 2, stop),
+                        body.rfind("\n", part + max_chars // 2, stop),
+                    )
+                    if boundary > part:
+                        stop = boundary
+                spans.append((part, stop))
+                part = stop
+                while part < end and body[part].isspace():
+                    part += 1
+    windows: list[tuple[int, str]] = []
+    i = 0
+    while i < len(spans):
+        start, end = spans[i]
+        j = i + 1
+        while j < len(spans) and spans[j][1] - start <= max_chars:
+            end = spans[j][1]
+            j += 1
+        windows.append((start, body[start:end]))
+        # Reuse whole blocks only, without risking a zero-progress loop.
+        next_i = j
+        for n in range(j - 1, i, -1):
+            if end - spans[n][0] <= overlap:
+                next_i = n
+            else:
+                break
+        i = next_i
     return windows
 
 
@@ -179,7 +185,8 @@ def _fixed_sections(text: str, max_chars: int) -> list[tuple[tuple[str, ...], in
     for i, start in enumerate(range(0, len(text), max_chars)):
         body = text[start : start + max_chars].strip()
         if body:
-            sections.append(((), start, body, i))
+            segment = text[start : start + max_chars]
+            sections.append(((), start + len(segment) - len(segment.lstrip()), body, i))
     return sections
 
 
@@ -205,6 +212,8 @@ def chunk_document(doc: ParsedDocument, settings: Settings) -> list[Chunk]:
         for win_start, window_text in windows:
             if not window_text.strip():
                 continue
+            if len(window_text) > settings.chunk_hard_max_chars:
+                raise ValueError("a fenced block exceeds chunk_hard_max_chars; split the source")
             char_start = sec_start + win_start
             char_end = char_start + len(window_text)
             chunk_id = hashlib.sha256(

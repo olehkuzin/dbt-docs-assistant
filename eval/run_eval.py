@@ -22,7 +22,7 @@ import statistics
 import sys
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -136,6 +136,13 @@ DEFAULT_VARIANTS = [
         "structure chunks, hybrid, reranker",
         RetrievalConfig(enable_hybrid=True, enable_rerank=True, top_k=5),
         "basic",
+        chunk_strategy="structure",
+    ),
+    Variant(
+        "grounded",
+        "hybrid + rerank + cited synthesis and translation",
+        RetrievalConfig(enable_hybrid=True, enable_rerank=True, top_k=5),
+        "grounded",
         chunk_strategy="structure",
     ),
     Variant(
@@ -306,6 +313,8 @@ class VariantReport:
                     "latency_ms": round(r.latency_ms, 1),
                     "cost_usd": None if r.cost_usd is None else round(r.cost_usd, 6),
                     "answer": r.answer[:500],
+                    "error": r.error,
+                    "hit": r.hit,
                 }
                 for r in self.results
             ],
@@ -317,7 +326,13 @@ MISTRAL_EMBEDDING_DIM = 1024
 
 
 def eval_settings(
-    corpus: Path, llm: str, embedder: str, embedding_dim: int | None = None
+    corpus: Path,
+    llm: str,
+    embedder: str,
+    embedding_dim: int | None = None,
+    embedding_model: str | None = None,
+    llm_model: str | None = None,
+    ollama_url: str = "http://127.0.0.1:11434",
 ) -> Settings:
     """Settings for an eval run, pinned so results do not depend on the developer's `.env`.
 
@@ -325,24 +340,51 @@ def eval_settings(
     leak e.g. RAG_EMBEDDING_DIM=1024 (set for Mistral) into a hash-embedder run.
     """
     if embedding_dim is None:
-        embedding_dim = MISTRAL_EMBEDDING_DIM if embedder == "mistral" else HASH_EMBEDDING_DIM
-    return Settings(
+        embedding_dim = {"mistral": MISTRAL_EMBEDDING_DIM, "ollama": 1024}.get(
+            embedder, HASH_EMBEDDING_DIM
+        )
+    # Explicit defaults outrank both environment and dotenv for every field.
+    values = {
+        name: field.get_default(call_default_factory=True)
+        for name, field in Settings.model_fields.items()
+    }
+    values.update(
         corpus_dir=corpus,
         llm_provider=llm,
         embedding_provider=embedder,
         embedding_dim=embedding_dim,
+        requests_per_minute=10000,
+        ollama_url=ollama_url,
     )
+    if embedding_model is not None:
+        values["embedding_model"] = embedding_model
+    elif embedder == "ollama":
+        values["embedding_model"] = "qwen3-embedding:0.6b"
+    if llm_model is not None:
+        values["llm_model"] = llm_model
+    elif llm == "ollama":
+        values["llm_model"] = "qwen3.6:latest"
+    return Settings(_env_file=None, **values)  # type: ignore[call-arg]
 
 
 def index_dir_for(settings: Settings, chunk_strategy: str, workdir: Path) -> Path:
     """Cache key for an eval index: everything that changes the stored vectors."""
-    chunking = (
-        f"{settings.chunk_max_chars}:{settings.chunk_min_chars}:{settings.chunk_overlap_chars}"
-    )
+    chunking = f"{settings.ingestion_fingerprint()}:{settings.embedding_model}"
     digest = hashlib.sha256(chunking.encode()).hexdigest()[:8]
     return workdir / (
         f"index_{chunk_strategy}_{settings.embedding_provider}_{settings.embedding_dim}_{digest}"
     )
+
+
+def corpus_digest(corpus: Path) -> str:
+    digest = hashlib.sha256()
+    from app.ingestion.parser import discover_docs
+
+    for path in discover_docs(corpus):
+        digest.update(path.relative_to(corpus).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def settings_summary(settings: Settings) -> dict[str, object]:
@@ -352,6 +394,10 @@ def settings_summary(settings: Settings) -> dict[str, object]:
         "embedding_dim": settings.embedding_dim,
         "llm_provider": settings.llm_provider,
         "llm_model": settings.llm_model,
+        "llm_max_tokens": settings.llm_max_tokens,
+        "max_context_tokens": settings.max_context_tokens,
+        "generation_repair_attempts": settings.generation_repair_attempts,
+        "ollama_url": settings.ollama_url,
         "chunk_max_chars": settings.chunk_max_chars,
         "chunk_min_chars": settings.chunk_min_chars,
         "chunk_overlap_chars": settings.chunk_overlap_chars,
@@ -387,7 +433,7 @@ def run_variant(
             gen, trace = service.ask(
                 q.question,
                 top_k=k,
-                config=variant.retrieval,
+                config=replace(variant.retrieval, top_k=k),
                 trace=False,
                 prompt_variant=variant.prompt_variant,
             )
@@ -400,8 +446,9 @@ def run_variant(
                 hit = hit_at_k(retrieved_paths, q.gold_docs, k)
                 rr = reciprocal_rank(retrieved_paths, q.gold_docs)
                 ndcg = ndcg_at_k(retrieved_paths, q.gold_docs, k)
-                f1 = token_f1(gen.answer, q.reference_answer)
-                kw = keyword_coverage(gen.answer, q.gold_keywords)
+                served = gen.answer if gen.found else ""
+                f1 = token_f1(served, q.reference_answer)
+                kw = keyword_coverage(served, q.gold_keywords)
                 cit = citation_accuracy((c.chunk_id for c in gen.citations), q.gold_docs, chunk_map)
             else:
                 recall = hit = rr = ndcg = 1.0  # not applicable; excluded from retrieval avg
@@ -422,7 +469,7 @@ def run_variant(
                     citation_acc=cit,
                     latency_ms=latency,
                     cost_usd=trace.cost_usd,
-                    answer=gen.answer,
+                    answer=gen.answer if gen.found else "",
                     error=gen.parse_error,
                 )
             )
@@ -434,6 +481,7 @@ def run_variant(
                     answerable=q.answerable,
                     found=False,
                     error=f"{type(exc).__name__}: {exc}",
+                    latency_ms=(time.perf_counter() - started) * 1000,
                 )
             )
 
@@ -454,7 +502,7 @@ def _aggregate(variant: Variant, results: list[QuestionResult], k: int) -> Varia
         idx = min(len(ordered) - 1, round((p / 100) * (len(ordered) - 1)))
         return round(ordered[idx], 1)
 
-    latencies = [r.latency_ms for r in results if r.error is None]
+    latencies = [r.latency_ms for r in results]
     metrics = {
         f"recall@{k}": mean([r.recall for r in answerable]),
         f"hit@{k}": mean([r.hit for r in answerable]),
@@ -465,11 +513,14 @@ def _aggregate(variant: Variant, results: list[QuestionResult], k: int) -> Varia
         "citation_accuracy": mean([r.citation_acc for r in answerable if r.found]),
         "answer_rate": mean([1.0 if r.found else 0.0 for r in answerable]),
         # derived from `found` (single source of truth) rather than a parallel flag
-        "abstention_rate_unanswerable": mean([1.0 if not r.found else 0.0 for r in unanswerable]),
+        "abstention_rate_unanswerable": mean(
+            [1.0 if not r.found and r.error is None else 0.0 for r in unanswerable]
+        ),
         "p50_latency_ms": pct(latencies, 50),
         "p95_latency_ms": pct(latencies, 95),
         "cost_per_query_usd": _mean_cost(results),
         "errors": sum(1 for r in results if r.error),
+        "availability": mean([0.0 if r.error else 1.0 for r in results]),
     }
 
     per_type: dict[str, dict[str, float | None]] = {}
@@ -478,7 +529,9 @@ def _aggregate(variant: Variant, results: list[QuestionResult], k: int) -> Varia
         if qtype == "unanswerable":
             per_type[qtype] = {
                 "n": len(subset),
-                "abstention_rate": mean([1.0 if not r.found else 0.0 for r in subset]),
+                "abstention_rate": mean(
+                    [1.0 if not r.found and r.error is None else 0.0 for r in subset]
+                ),
             }
         else:
             per_type[qtype] = {
@@ -550,6 +603,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run RAG evaluation variants")
     parser.add_argument("--variants", nargs="*", default=None, help="variant names to run")
     parser.add_argument("--limit", type=int, default=None, help="limit number of questions")
+    parser.add_argument("--dataset", default=str(DATASET))
+    parser.add_argument("--min-hit", type=float, default=0.0)
+    parser.add_argument("--max-errors", type=int, default=0)
     parser.add_argument("--k", type=int, default=5, help="retrieval cutoff")
     parser.add_argument("--corpus", default="data/corpus")
     parser.add_argument("--workdir", default="data/eval_index")
@@ -557,22 +613,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--llm",
         default="fake",
-        choices=["fake", "mistral"],
+        choices=["fake", "mistral", "ollama"],
         help="LLM provider for generation metrics (mistral needs MISTRAL_API_KEY)",
     )
     parser.add_argument(
         "--embedder",
         default="hash",
-        choices=["hash", "mistral"],
+        choices=["hash", "mistral", "ollama"],
         help="embedding provider (mistral uses RAG_EMBEDDING_DIM, default 1024)",
     )
     parser.add_argument(
         "--embedding-dim", type=int, default=None, help="override embedding dimension"
     )
+    parser.add_argument("--embedding-model", default=None)
+    parser.add_argument("--llm-model", default=None)
+    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     args = parser.parse_args(argv)
 
+    if not 1 <= args.k <= 20 or (args.limit is not None and args.limit < 1):
+        parser.error("k must be 1..20 and limit must be positive")
+    if not 0 <= args.min_hit <= 1 or args.max_errors < 0:
+        parser.error("invalid evaluation thresholds")
     load_env_file()
-    questions = load_dataset(limit=args.limit)
+    questions = load_dataset(Path(args.dataset), limit=args.limit)
+    if not questions:
+        parser.error("evaluation dataset is empty")
+    corpus_path = Path(args.corpus)
+    if not corpus_path.is_dir():
+        parser.error("corpus directory is unavailable")
+    for question in questions:
+        for gold in question.gold_docs:
+            if not (corpus_path / gold).is_file():
+                parser.error(f"missing gold document: {gold}")
     variants = DEFAULT_VARIANTS
     if args.variants:
         wanted = set(args.variants)
@@ -581,7 +653,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"no matching variants; available: {[v.name for v in DEFAULT_VARIANTS]}")
             return 2
 
-    base_settings = eval_settings(Path(args.corpus), args.llm, args.embedder, args.embedding_dim)
+    base_settings = eval_settings(
+        Path(args.corpus),
+        args.llm,
+        args.embedder,
+        args.embedding_dim,
+        args.embedding_model,
+        args.llm_model,
+        args.ollama_url,
+    )
     workdir = Path(args.workdir)
     reports: list[VariantReport] = []
     services: dict[str, Service] = {}
@@ -614,6 +694,9 @@ def main(argv: list[str] | None = None) -> int:
         "k": args.k,
         "n_questions": len(questions),
         "corpus": args.corpus,
+        "corpus_digest": corpus_digest(Path(args.corpus)),
+        "dataset_digest": hashlib.sha256(Path(args.dataset).read_bytes()).hexdigest(),
+        "cost_scope": "successful_llm_completion_only_excludes_embeddings_retries_and_failures",
         "settings": settings_summary(base_settings),
         "variants": [r.to_dict() for r in reports],
         "table": table,
@@ -627,7 +710,13 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
     print(f"\nwrote {out_dir / 'latest.json'} and {out_dir / 'latest.md'}", file=sys.stderr)
-    return 0
+    return int(
+        any(
+            (report.metrics["errors"] or 0) > args.max_errors
+            or (report.metrics[f"hit@{args.k}"] or 0) < args.min_hit
+            for report in reports
+        )
+    )
 
 
 if __name__ == "__main__":

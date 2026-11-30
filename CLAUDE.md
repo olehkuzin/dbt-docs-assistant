@@ -7,7 +7,9 @@ rationale: [ARCHITECTURE.md](ARCHITECTURE.md). Usage and results: [README.md](RE
 
 ```bash
 make install                 # uv venv (.venv, Python 3.12) + editable install with dev extras
-make corpus                  # fetch the dbt docs into data/corpus (needed before the first ingest)
+DBT_DOCS_REVISION=<commit> make corpus  # fetch the dbt docs into data/corpus (needed before the first ingest)
+make test-ui                 # React tests, TypeScript and formatting
+make build-ui                # compile the frontend for FastAPI /app/
 make test                    # offline pytest suite (~2s): no network, no keys
 .venv/bin/pytest             # same suite, but prints the "N passed" summary line
 .venv/bin/pytest tests/test_retrieval.py::test_concurrent_reads_during_writes_never_fail  # one test
@@ -18,12 +20,13 @@ make ingest                  # incremental ingest with the providers configured 
 make ask                     # interactive question against data/index
 ```
 
-CI runs ruff check, ruff format --check, mypy, and pytest with coverage. Keep all of
+CI runs ruff, formatting, mypy, pytest, smoke evaluation, dependency auditing, wheel
+installation, Docker build, and an opt-in live Qdrant integration check. Keep all of
 them green.
 
 Real-provider commands call Mistral and **cost money**. Only run them when asked:
 `make ingest` with `RAG_EMBEDDING_PROVIDER=mistral` re-embeds changed docs (a full
-corpus is ~9.2k chunks, ~14 min), and so do `make eval-mistral` and `make ask`.
+corpus has thousands of chunks), and so do `make eval-mistral` and `make ask`.
 
 ## Secrets and local data
 
@@ -37,17 +40,19 @@ corpus is ~9.2k chunks, ~14 min), and so do `make eval-mistral` and `make ask`.
 
 - **Tests stay offline.** Mock HTTP for provider tests (see `tests/test_providers.py`).
   The offline defaults are `hash` / `fake` / lexical.
-- **Store and BM25 reads are lock-free and snapshot-based.** Never mutate the
+- **Store and BM25 reads use matching immutable snapshots.** Never mutate the
   published snapshot's arrays or lists in place; build new ones and swap them with a
   single assignment. `test_concurrent_reads_during_writes_never_fail` guards this.
-- **Ingestion is all-or-nothing.** Embed everything first, then one
-  `store.replace_docs(...)`, then the manifest. Save the store before the manifest.
+- **Ingestion is all-or-nothing.** Embed everything first, then stage
+  `store.replace_docs(...)` and publish vectors and manifest together in one archive.
 - **An incompatible index is quarantined, never fatal at load time** (otherwise the
   repairing `ingest` can't run).
 - **JSON parsing is literal-first** (`_extract_json_object`). Answers can contain code
   fences, so never strip fences before trying the reply as JSON.
-- **Strict mode never serves an uncited answer:** no resolvable citation means
-  `found: false`.
+- **Grounded mode supports cited synthesis and translation.** Validate source IDs
+  and attribution; this does not establish semantic entailment.
+- **Strict mode serves validated source excerpts only:** reject unknown citations,
+  uncovered paragraphs and text absent from the cited source.
 - **Eval settings don't depend on `.env`** (`eval_settings`). The hash embedder is
   512-dim.
 

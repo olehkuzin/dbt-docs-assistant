@@ -166,13 +166,12 @@ def test_deleted_doc_is_pruned_from_index(service: Service, settings: Settings) 
 
 
 def test_manifest_records_zero_chunk_docs(service: Service, settings: Settings) -> None:
-    manifest_path = settings.index_dir / "manifest.json"
-    assert manifest_path.exists()
-    import json
+    from app.ingestion.manifest import Manifest
 
-    data = json.loads(manifest_path.read_text())
-    # the empty.md fixture is skipped before parsing, but a chunkless doc is recorded
-    assert any(d["chunk_count"] >= 0 for d in data["docs"])
+    manifest = Manifest(settings.index_dir / "manifest.json")
+    manifest.load()
+    assert manifest.docs
+    assert all(d.chunk_count >= 0 for d in manifest.docs.values())
 
 
 # --- fence awareness -------------------------------------------------------
@@ -225,7 +224,7 @@ def test_oversized_single_code_block_is_kept_whole(tmp_path: Path) -> None:
     """If one fence exceeds the budget, keep it intact rather than cut it."""
     settings = Settings(
         corpus_dir=tmp_path,
-        index_dir=tmp_path / "idx",
+        index_dir=tmp_path.parent / (tmp_path.name + "-idx"),
         chunk_max_chars=200,
         chunk_min_chars=10,
         chunk_overlap_chars=20,
@@ -295,9 +294,8 @@ def test_provider_failure_mid_ingest_leaves_store_and_manifest_untouched(
             return np.zeros(self.dim, dtype=np.float32)
 
     before_ids = sorted(c.chunk_id for c in service.store.all_chunks())
-    manifest_path = settings.index_dir / "manifest.json"
-    manifest_before = manifest_path.read_bytes()
-    vectors_before = (settings.index_dir / "vectors.npy").read_bytes()
+    archive = settings.index_dir / "index.npz"
+    before = archive.read_bytes()
 
     # change both docs so the second embedding call happens
     for name in ("models.md", "tests.md"):
@@ -310,5 +308,4 @@ def test_provider_failure_mid_ingest_leaves_store_and_manifest_untouched(
         service.ingest()
 
     assert sorted(c.chunk_id for c in service.store.all_chunks()) == before_ids
-    assert manifest_path.read_bytes() == manifest_before
-    assert (settings.index_dir / "vectors.npy").read_bytes() == vectors_before
+    assert archive.read_bytes() == before
