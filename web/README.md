@@ -1,7 +1,7 @@
 # Docs Assistant frontend
 
 React 19.3, TypeScript, Vite 8, and plain CSS. The four-page reference is
-`../design/Docs Assistant (1).html`. Styling tokens are defined in `src/styles.css`;
+`../design/docs-assistant.html`. Styling tokens are defined in `src/styles.css`;
 IBM Plex Sans/Mono are requested from Google Fonts as in the reference. Local
 Inter/JetBrains Mono fallbacks and their licenses remain in `public/fonts` for
 offline use. The interface uses a dark top navigation, white canvas, blue accents,

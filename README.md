@@ -9,6 +9,23 @@ attribution; it does not prove that each paraphrase is factually supported. Opti
 `strict` mode serves only excerpts matching the source text. `basic` mode skips
 citation validation and requires explicit API opt-in.
 
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `app/` | FastAPI API, service composition, ingestion, retrieval, generation, and providers |
+| `web/` | React/TypeScript client, UI tests, and frontend build configuration |
+| `tests/` | Offline backend regression tests |
+| `eval/` | Evaluation runner, labeled datasets, and small offline smoke corpus |
+| `scripts/` | Local launcher, ingestion CLI, corpus publication, and Qdrant checks |
+| `design/docs-assistant.html` | Current four-page visual reference |
+| `data/` | Local corpus, indexes, and runtime state (generated, gitignored) |
+
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the design and invariants;
+[web/README.md](web/README.md) covers frontend development. Python dependencies
+are locked in `uv.lock`; frontend dependencies are locked in `web/package-lock.json`.
+`make clean` removes caches and build outputs while preserving local data and indexes.
+
 ## Start locally
 
 ```bash
@@ -69,8 +86,8 @@ again, and submit a new question. Existing indexes are reused. For verbatim sour
 excerpts instead, run `.venv/bin/python -m scripts.run_local --answer-mode strict`.
 
 This starts Ollama if needed, downloads missing models, updates the local index,
-and serves **Docs Assistant at http://127.0.0.1:8501**. The new React/TypeScript
-frontend follows the four pages in `design/Docs Assistant (1).html`:
+and serves **Docs Assistant at http://127.0.0.1:8501**. The React/TypeScript
+frontend follows the four pages in `design/docs-assistant.html`:
 
 - **Ask:** conversational answers, follow-up questions, language selection,
   Markdown/code, inspectable source passages, retrieval controls, and chat export.
@@ -111,13 +128,6 @@ For a built deployment, run `make build-ui`; FastAPI then serves the static app 
 **http://127.0.0.1:8000/app/**, with same-origin `/api` routes. Enter API keys using
 Connection settings. The Docker build includes this compiled frontend automatically.
 Vite is used only for local development. Node is not needed in the runtime image.
-The previous Streamlit UI is available with `make streamlit` after installing
-`requirements-ui.txt`; it is no longer the default. Refresh its lock and install it with
-`make update-streamlit`. This constrains shared packages to `uv.lock`, pins Streamlit
-1.67 and Pillow 13, and drops the obsolete Tornado dependency. When upgrading an
-existing environment, an unused old Tornado installation can be removed with
-`uv pip uninstall --python .venv tornado`; `uv pip check --python .venv` verifies
-that the installed dependency set remains compatible.
 
 The equivalent manual setup is below.
 
@@ -354,8 +364,8 @@ make eval
 .venv/bin/python -m eval.run_eval --k 5 --min-hit 0.3 --max-errors 0
 ```
 
-There are 253 offline backend/client tests, five optional legacy Streamlit tests,
-and 12 React frontend tests. `make test-ui` runs the frontend checks.
+There are 243 offline backend tests and 12 React frontend tests. `make test-ui`
+runs the frontend checks.
 They cover transaction failures, malformed archives,
 process locks, credential boundaries, quota exhaustion, source matching, provenance,
 provider contracts, and evaluation failure handling. Wheel imports and `rag-ingest`

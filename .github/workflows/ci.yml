@@ -30,11 +30,6 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --extra dev --python 3.12
 
-      - name: Install pinned frontend dependencies
-        run: |
-          uv pip install --python .venv -r requirements-ui.txt
-          uv pip check --python .venv
-
       - name: Lint (ruff)
         run: .venv/bin/ruff check .
 
@@ -51,7 +46,7 @@ jobs:
         run: .venv/bin/python -m eval.run_eval --corpus eval/smoke_corpus --dataset eval/smoke_dataset.jsonl --min-hit 0.5 --out /tmp/eval-report
 
       - name: Audit locked dependencies
-        run: uv export --locked --no-dev --no-hashes --no-emit-project > /tmp/requirements.txt && uvx pip-audit -r /tmp/requirements.txt -r requirements-ui.txt
+        run: uv export --locked --no-dev --no-hashes --no-emit-project > /tmp/requirements.txt && uvx pip-audit -r /tmp/requirements.txt
 
       - name: Test installed wheel
         run: |

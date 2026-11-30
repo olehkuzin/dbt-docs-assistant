@@ -136,7 +136,7 @@ hosted model price just because a model tag happens to match a pricing alias.
 ## React documentation workbench
 
 `web/` contains a React 19, TypeScript, and Vite application with four pages matching
-`design/Docs Assistant (1).html`. Components, typed API access, conversation utilities,
+`design/docs-assistant.html`. Components, typed API access, conversation utilities,
 and pages live in separate modules. The refreshed design uses IBM Plex typography
 through Google Fonts with licensed local font fallbacks, a dark top navigation,
 and border-led sections. Markdown is rendered as React elements; raw HTML and
@@ -166,9 +166,6 @@ reports without per-question content and launch a separate hash/fake subprocess.
 Evaluation jobs use a process lock and separate index directory, account for running,
 completed and failed states, and stop at application shutdown. Recent traces remain
 process-local and content-redacted unless explicitly configured otherwise.
-
-The previous `app/frontend/` Streamlit client remains an optional fallback. It is
-separately pinned in `requirements-ui.txt` and is no longer started by default.
 
 ## Citation recovery and answer outcomes
 
