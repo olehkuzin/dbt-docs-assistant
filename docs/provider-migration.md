@@ -51,7 +51,7 @@ make ingest
 Hosted ingestion and queries may incur charges. `/ready` checks that the key is
 present without inference; it does not validate the key, model access, or credit.
 Provider failures appear in traces and API errors. The old index remains on disk
-for rollback; an incompatible archive loaded in place is quarantined by rename.
+for rollback; a reader with incompatible settings leaves the shared archive in place. Explicit ingestion can quarantine it by rename.
 
 ## Local inference through Ollama
 

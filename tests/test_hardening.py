@@ -169,8 +169,10 @@ def test_corruption_is_preserved_and_repairable(
     broken = path.read_bytes()
     recovered = Service(settings)
     assert recovered.store.count() == 0
-    assert recovered.store.quarantined_to.read_bytes() == broken
+    assert path.read_bytes() == broken
+    assert recovered.readiness()["status"] == "not_ready"
     recovered.ingest()
+    assert recovered.store.quarantined_to.read_bytes() == broken
     assert recovered.store.count() > 0
 
 
@@ -178,7 +180,7 @@ def test_quarantine_rename_failure_never_deletes(service: Service, settings: Set
     path = settings.index_dir / "index.npz"
     path.write_bytes(b"corrupt")
     with patch.object(Path, "rename", side_effect=OSError("rename denied")), pytest.raises(OSError):
-        Service(settings)
+        Service(settings).ingest()
     assert path.read_bytes() == b"corrupt"
 
 
@@ -553,16 +555,11 @@ def test_reader_does_not_quarantine_a_concurrent_repair(
     reader = LocalVectorStore(
         settings.index_dir, settings.embedding_dim, embedding_id="hash:" + settings.embedding_model
     )
-    quarantine = reader._quarantine
-
-    def repair_before_quarantine(*args: object, **kwargs: object) -> bool:
-        replacement = settings.index_dir / "repair.npz"
-        replacement.write_bytes(valid)
-        replacement.replace(archive)
-        return quarantine(*args, **kwargs)
-
-    monkeypatch.setattr(reader, "_quarantine", repair_before_quarantine)
+    reader.load()
+    assert reader.load_error
+    assert archive.read_bytes() == b"broken"
+    archive.write_bytes(valid)
     reader.load()
     assert reader.count() > 0
-    assert reader.quarantined_reason is None
+    assert reader.load_error is None
     assert archive.read_bytes() == valid

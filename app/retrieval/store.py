@@ -11,14 +11,13 @@ import threading
 import uuid
 import zipfile
 from collections.abc import Sequence
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
-from app.locking import process_lock
 from app.models import Chunk, ScoredChunk
 
 
@@ -69,7 +68,7 @@ class LocalVectorStore:
         self.embedding_id = embedding_id
         self._snap = _Snapshot(np.zeros((0, dim), dtype=np.float32), ())
         # set by load() when an incompatible index was set aside
-        self.quarantined_reason: str | None = None
+        self.load_error: str | None = None
         self.quarantined_to: Path | None = None
         self.generation = ""
         self.manifest_data: dict[str, Any] = {"docs": []}
@@ -88,22 +87,16 @@ class LocalVectorStore:
                 (self.path / name).exists()
                 for name in ("vectors.npy", "payloads.json", "manifest.json")
             )
-            if legacy_exists and not self._quarantine(
-                "legacy index needs the versioned ingestion pipeline",
-                legacy=True,
-                writer_locked=writer_locked,
-            ):
-                self.load(writer_locked=writer_locked)
-                return
-            self._snap = _Snapshot(np.zeros((0, self.dim), np.float32), ())
-            self.manifest_data = {"docs": []}
-            self.fingerprint = ""
-            self.generation = ""
-            self._disk_stamp = None
+            reason = (
+                "legacy index needs the versioned ingestion pipeline" if legacy_exists else None
+            )
+            if reason and writer_locked:
+                self._quarantine(self.path)
+            self._reset_reader(reason)
             return
         stat = archive.stat()
         stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-        if stamp == self._disk_stamp:
+        if stamp == self._disk_stamp and not (writer_locked and self.load_error):
             return
         try:
             with np.load(archive, allow_pickle=False) as data:
@@ -149,49 +142,32 @@ class LocalVectorStore:
             OSError,
             zipfile.BadZipFile,
         ) as exc:
-            if not self._quarantine(
-                f"unusable index: {exc}", expected_stamp=stamp, writer_locked=writer_locked
-            ):
-                self._disk_stamp = None
-                self.load(writer_locked=writer_locked)
-                return
-            self._snap = _Snapshot(np.zeros((0, self.dim), np.float32), ())
-            self.manifest_data = {"docs": []}
-            self.fingerprint = ""
-            self.generation = ""
-            self._disk_stamp = None
+            if writer_locked:
+                self._quarantine(archive)
+            self._reset_reader(f"unusable index: {exc}")
+            if not writer_locked:
+                self._disk_stamp = stamp
             return
+        self.load_error = None
         self._snap = _Snapshot(vectors.astype(np.float32, copy=False), tuple(state["payloads"]))
         self.manifest_data = state["manifest"]
         self.fingerprint = state["fingerprint"]
         self.generation = state["generation"]
         self._disk_stamp = stamp
 
-    def _quarantine(
-        self,
-        reason: str,
-        legacy: bool = False,
-        expected_stamp: tuple[int, int, int] | None = None,
-        writer_locked: bool = False,
-    ) -> bool:
-        lock = self.path.with_name(self.path.name + ".lock")
-        with nullcontext() if writer_locked else process_lock(lock):
-            archive = self.path / "index.npz"
-            # Another writer may have repaired the archive while it was being read.
-            if legacy and archive.exists():
-                return False
-            if expected_stamp is not None:
-                if not archive.exists():
-                    return False
-                stat = archive.stat()
-                if (stat.st_ino, stat.st_mtime_ns, stat.st_size) != expected_stamp:
-                    return False
-            source = self.path if legacy else archive
-            dest = self.path.with_name(f"{self.path.name}.stale-{uuid.uuid4().hex}")
-            source.rename(dest)  # Never delete the original if preservation fails.
-            self.quarantined_reason = reason
-            self.quarantined_to = dest
-            return True
+    def _reset_reader(self, reason: str | None) -> None:
+        self._snap = _Snapshot(np.zeros((0, self.dim), np.float32), ())
+        self.manifest_data = {"docs": []}
+        self.fingerprint = ""
+        self.generation = ""
+        self.load_error = reason
+        self._disk_stamp = None
+
+    def _quarantine(self, source: Path) -> None:
+        """Only ingestion calls this while owning the process writer lock."""
+        dest = self.path.with_name(f"{self.path.name}.stale-{uuid.uuid4().hex}")
+        source.rename(dest)
+        self.quarantined_to = dest
 
     def save(self, generation: str | None = None) -> None:
         """One fsynced archive atomically publishes vectors, payloads and manifest."""

@@ -21,7 +21,7 @@ cannot mark a complete migration as finished. Missing archives reset incremental
 state. Failed discovery, unreadable documents, symlinks and entirely empty corpora
 cannot authorize deletion.
 
-Legacy split files and invalid archives are quarantined by unique rename, never
+Only ingestion under the writer lock quarantines legacy split files and invalid archives by unique rename, never
 recursive deletion. Quarantine failure preserves the original. Migration changes
 chunk IDs and embedding representations, so legacy indexes require explicit
 re-ingestion. No model calls occur during startup or index recovery.

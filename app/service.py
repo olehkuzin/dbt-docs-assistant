@@ -118,7 +118,11 @@ class Service:
                 raise TypeError("transactional store required")
             refreshed = old.snapshot()
             refreshed.load()
-            if refreshed.generation != old.generation:
+            if (refreshed.generation, refreshed._disk_stamp, refreshed.load_error) != (
+                old.generation,
+                old._disk_stamp,
+                old.load_error,
+            ):
                 self._publish_reader(refreshed)
             return self.retriever
 
@@ -263,16 +267,8 @@ class Service:
         return result, record
 
     def stale_index_notice(self) -> str | None:
-        """Human-readable warning if an incompatible index was set aside at startup."""
-        store = self.store
-        reason = getattr(store, "quarantined_reason", None)
-        dest = getattr(store, "quarantined_to", None)
-        if not reason:
-            return None
-        return (
-            f"The existing index could not be used ({reason}). It was moved to "
-            f"{dest} and an empty index is being served. Run ingestion to rebuild."
-        )
+        """Report an incompatible snapshot without changing the shared archive."""
+        return getattr(self._reader().store, "load_error", None)
 
     def health(self) -> dict[str, object]:
         return {
@@ -290,7 +286,9 @@ class Service:
         reader = self._reader()
         chunks = reader.store.count()
         warning: str | None = None
-        if not chunks:
+        if isinstance(reader.store, LocalVectorStore) and reader.store.load_error:
+            warning = reader.store.load_error
+        elif not chunks:
             warning = (
                 "The documentation index is empty. Open Index and choose Ingest changes. "
                 "Docker uses a separate index volume from local development."

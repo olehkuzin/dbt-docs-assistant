@@ -259,7 +259,8 @@ or completely empty corpus snapshots abort ingestion instead of pruning the inde
 An intentional full reset requires a new index directory. Successful deletion of
 individual source files is reflected on the next complete ingestion.
 
-Existing split-file indexes and incompatible/corrupt archives are preserved under
+Readers leave the archive in place and report incompatibility through readiness.
+An explicit ingestion preserves split-file and incompatible/corrupt indexes under
 unique sibling `index.stale-*` paths. **The new pipeline requires re-ingestion.**
 Do not delete the old index: retain it as a rollback copy. Startup and query paths
 do not make paid embedding calls. A quarantine rename failure preserves the
@@ -317,7 +318,7 @@ When migrating an existing deployment, replace the old hosted-provider settings
 and API key with the values above. Old provider names are no longer accepted.
 Use a new index directory and re-ingest: vectors from different embedding models
 cannot be reused. Existing index data is preserved on disk; incompatible archives
-are quarantined by the normal recovery path. The local launcher still uses Ollama.
+are quarantined during explicit ingestion. The local launcher still uses Ollama.
 
 Choose a versioned model ID when reproducibility is required. The default alias
 may change upstream. `RAG_LLM_MAX_TOKENS=4096` includes reasoning tokens for models

@@ -160,7 +160,11 @@ def test_incompatible_index_is_quarantined_not_fatal(tmp_path) -> None:
     new.load()  # must not raise
 
     assert new.count() == 0, "stale index should not be served"
-    assert new.quarantined_reason is not None
+    assert new.load_error is not None
+    old.load()
+    assert old.count() == 1
+    assert new.quarantined_to is None
+    new.load(writer_locked=True)
     assert new.quarantined_to is not None and new.quarantined_to.exists()
     assert not (path / "index.npz").exists()
 
@@ -172,7 +176,7 @@ def test_incompatible_index_is_quarantined_not_fatal(tmp_path) -> None:
     )
     reloaded.load()
     assert reloaded.count() == 1
-    assert reloaded.quarantined_reason is None
+    assert reloaded.load_error is None
 
 
 def test_provider_switch_is_quarantined(tmp_path) -> None:
@@ -184,7 +188,7 @@ def test_provider_switch_is_quarantined(tmp_path) -> None:
     new = LocalVectorStore(path, dim=4, embedding_id="openrouter:openai/text-embedding-3-small")
     new.load()
     assert new.count() == 0
-    assert "openrouter:openai/text-embedding-3-small" in (new.quarantined_reason or "")
+    assert "openrouter:openai/text-embedding-3-small" in (new.load_error or "")
 
 
 def test_corrupt_index_is_quarantined(tmp_path) -> None:
@@ -208,7 +212,7 @@ def test_corrupt_index_is_quarantined(tmp_path) -> None:
     broken = LocalVectorStore(path, dim=4)
     broken.load()
     assert broken.count() == 0
-    assert "inconsistent" in (broken.quarantined_reason or "")
+    assert "inconsistent" in (broken.load_error or "")
 
 
 def test_replace_docs_swaps_one_doc_and_leaves_others(tmp_path) -> None:
@@ -296,3 +300,17 @@ def test_concurrent_reads_during_writes_never_fail(tmp_path) -> None:
             t.join()
         sys.setswitchinterval(old_interval)
     assert not errors, errors[0]
+
+
+def test_mixed_embedding_workers_do_not_disrupt_serving(settings) -> None:
+    from app.service import Service
+
+    healthy = Service(settings)
+    healthy.ingest()
+    count = healthy._reader().store.count()
+    assert count > 0
+    other = Service(settings.model_copy(update={"embedding_model": "different-model"}))
+    assert other.readiness()["status"] == "not_ready"
+    assert "different-model" in other.readiness()["warning"]
+    assert healthy._reader().store.count() == count
+    assert not list(settings.index_dir.parent.glob("*.stale-*"))
