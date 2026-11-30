@@ -1,4 +1,4 @@
-.PHONY: install corpus lint format typecheck test eval eval-mistral up down ingest ask clean run-local install-ui ui build-ui test-ui audit-ui streamlit update-streamlit
+.PHONY: install corpus lint format typecheck test eval eval-mistral up down ingest ask clean run-local install-ui ui build-ui test-ui audit-ui
 
 install:
 	uv sync --locked --extra dev --python 3.12
@@ -40,7 +40,9 @@ down:
 	docker compose down
 
 clean:
-	rm -rf data/index data/eval_index .pytest_cache .ruff_cache .mypy_cache
+	rm -rf .pytest_cache .ruff_cache .mypy_cache .coverage htmlcov build dist
+	rm -rf web/dist app/web_dist web/*.tsbuildinfo
+	find app eval scripts tests -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # Starts Ollama if needed, pulls missing models, indexes docs and serves /docs.
 run-local:
@@ -63,13 +65,3 @@ test-ui:
 # Full audit, including the frontend test and build toolchain.
 audit-ui:
 	cd web && npm run audit
-
-# Previous lightweight UI remains available as an optional fallback.
-streamlit:
-	.venv/bin/python -m streamlit run app/frontend/streamlit_app.py --server.address 127.0.0.1 --server.port 8501
-
-# Refresh the optional UI lock without changing the backend's locked dependencies.
-update-streamlit:
-	uv export --locked --no-dev --no-hashes --no-emit-project --output-file .venv/streamlit-backend-constraints.txt
-	uv pip compile requirements-ui.in --constraint .venv/streamlit-backend-constraints.txt --universal --python-version 3.12 --output-file requirements-ui.txt
-	uv pip install --python .venv -r requirements-ui.txt

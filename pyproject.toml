@@ -58,7 +58,7 @@ ignore_missing_imports = true
 files = ["app", "eval", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["frontmatter.*", "rank_bm25.*"]
+module = ["frontmatter.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
