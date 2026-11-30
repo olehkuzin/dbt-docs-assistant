@@ -423,10 +423,24 @@ until validated on a larger representative workload. The earlier audited pipelin
 reached recall@5 0.536 at its best. Latency is machine-dependent.
 
 Corpus SHA-256: `18f64daee34aafc68d434d3a6d3df106ff631f5c896883278c30bfcb9eca98ae`.
-Dataset SHA-256: `4fa43ec895f627b393e220fc850354ce3f09acfce500502d1a8f9de83b36a641`.
+Dataset SHA-256: `e672c3035dde09487e515ca48bec9d312d77b05514054f7284a4e9b065165583`.
 <!-- evaluation-results:end -->
 
 These use hash embeddings and an extractive fake LLM. Generation scores measure
 retrieval and extraction, not hosted-model reasoning. The fake LLM answers whenever
 context exists, so its unanswerable abstention rate remains zero. Real-model
 abstention and near-miss questions require a separate paid evaluation.
+
+### Passage-level comparison
+
+The [reviewed eight-question offline report](docs/heldout-offline.md) shows candidate, ranked, packed and cited evidence for each question alongside the final judgment. The full-corpus control used hash embeddings and the extractive stub. The original 19 questions and the smoke set also carry passage labels.
+
+Run the local comparison with Ollama serving the same models as `make run-local`. The default command uses Qwen3.6 chat, Qwen3 embeddings and the grounded prompt. The four arms share an evaluation index and generation policy. A separate gold-context call for every answerable question isolates generator failures. Index creation can take time on a cold machine.
+
+```bash
+.venv/bin/python -m eval.compare
+.venv/bin/python -m eval.compare --offline --out eval/reports/comparison-offline.json
+.venv/bin/python -m eval.compare --dataset eval/dataset.jsonl --out eval/reports/comparison-original.json
+```
+
+The JSON retains the served answers, exact cited text, passage labels, stage IDs, corpus revision when available, and content digests. Review an answered trial against the required facts and cited passages, including alternative valid passages. Add `"review": {"correct": true, "supported": true}` with the appropriate booleans to each answered arm and gold-context control. Use the question's `rubric` or `reference_answer` when grading. Render the judgments with `.venv/bin/python -m eval.compare --render eval/reports/comparison.json`. Unreviewed answerable replies have their own count. Errors receive no abstention credit.

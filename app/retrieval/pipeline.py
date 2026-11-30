@@ -21,6 +21,7 @@ class RetrievalResult:
     chunks: list[ScoredChunk]
     stages: dict[str, int] = field(default_factory=dict)
     latency_ms: float = 0.0
+    candidate_ids: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -33,6 +34,8 @@ class RetrievalConfig:
     vector_candidates: int = 20
     bm25_candidates: int = 20
     rerank_candidates: int = 20
+
+    bm25_only: bool = False
 
     @classmethod
     def from_settings(cls, settings: Settings, top_k: int | None = None) -> RetrievalConfig:
@@ -77,15 +80,19 @@ class Retriever:
         cfg = config or RetrievalConfig.from_settings(self.settings)
         started = time.perf_counter()
 
-        query_vec = self.embedder.embed_query(query)
-        vector_hits = self.store.search(query_vec, cfg.vector_candidates, doc_ids=doc_ids)
-        stages = {"vector": len(vector_hits)}
-
-        candidates = vector_hits
-        if cfg.enable_hybrid:
-            bm25_hits = self.bm25.search(query, cfg.bm25_candidates, doc_ids=doc_ids)
-            stages["bm25"] = len(bm25_hits)
-            candidates = reciprocal_rank_fusion([vector_hits, bm25_hits], k=self.settings.rrf_k)
+        stages = {}
+        if cfg.bm25_only:
+            candidates = self.bm25.search(query, cfg.bm25_candidates, doc_ids=doc_ids)
+            stages["bm25"] = len(candidates)
+        else:
+            query_vec = self.embedder.embed_query(query)
+            candidates = self.store.search(query_vec, cfg.vector_candidates, doc_ids=doc_ids)
+            stages["vector"] = len(candidates)
+            if cfg.enable_hybrid:
+                bm25_hits = self.bm25.search(query, cfg.bm25_candidates, doc_ids=doc_ids)
+                stages["bm25"] = len(bm25_hits)
+                candidates = reciprocal_rank_fusion([candidates, bm25_hits], k=self.settings.rrf_k)
+        candidate_ids = tuple(item.chunk_id for item in candidates)
         stages["after_fusion"] = len(candidates)
 
         if cfg.enable_rerank and self.reranker is not None and candidates:
@@ -106,5 +113,6 @@ class Retriever:
         return RetrievalResult(
             chunks=final,
             stages=stages,
+            candidate_ids=candidate_ids,
             latency_ms=(time.perf_counter() - started) * 1000,
         )
