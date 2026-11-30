@@ -1,4 +1,6 @@
-# The frontend is installed separately so backend-only installs stay small.
-streamlit==1.56.0
+# Optional legacy Streamlit frontend; the default frontend is React.
+streamlit==1.67.0
+# Security floor: older Pillow releases are affected by the CI advisory report.
+pillow==13.0.0
 httpx==0.28.1
 python-dotenv==1.2.4

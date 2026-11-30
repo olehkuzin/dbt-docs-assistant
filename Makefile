@@ -1,4 +1,4 @@
-.PHONY: install corpus lint format typecheck test eval eval-mistral up down ingest ask clean run-local install-ui ui build-ui test-ui audit-ui streamlit
+.PHONY: install corpus lint format typecheck test eval eval-mistral up down ingest ask clean run-local install-ui ui build-ui test-ui audit-ui streamlit update-streamlit
 
 install:
 	uv sync --locked --extra dev --python 3.12
@@ -67,3 +67,9 @@ audit-ui:
 # Previous lightweight UI remains available as an optional fallback.
 streamlit:
 	.venv/bin/python -m streamlit run app/frontend/streamlit_app.py --server.address 127.0.0.1 --server.port 8501
+
+# Refresh the optional UI lock without changing the backend's locked dependencies.
+update-streamlit:
+	uv export --locked --no-dev --no-hashes --no-emit-project --output-file .venv/streamlit-backend-constraints.txt
+	uv pip compile requirements-ui.in --constraint .venv/streamlit-backend-constraints.txt --universal --python-version 3.12 --output-file requirements-ui.txt
+	uv pip install --python .venv -r requirements-ui.txt

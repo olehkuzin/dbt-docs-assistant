@@ -10,6 +10,7 @@ make install                 # uv venv (.venv, Python 3.12) + editable install w
 DBT_DOCS_REVISION=<commit> make corpus  # fetch the dbt docs into data/corpus (needed before the first ingest)
 make test-ui                 # React tests, TypeScript and formatting
 make build-ui                # compile the frontend for FastAPI /app/
+make update-streamlit        # refresh/install the optional UI lock against backend constraints
 make test                    # offline pytest suite (~2s): no network, no keys
 .venv/bin/pytest             # same suite, but prints the "N passed" summary line
 .venv/bin/pytest tests/test_retrieval.py::test_concurrent_reads_during_writes_never_fail  # one test

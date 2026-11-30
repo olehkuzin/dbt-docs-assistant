@@ -31,7 +31,9 @@ jobs:
         run: uv sync --locked --extra dev --python 3.12
 
       - name: Install pinned frontend dependencies
-        run: uv pip install --python .venv -r requirements-ui.txt
+        run: |
+          uv pip install --python .venv -r requirements-ui.txt
+          uv pip check --python .venv
 
       - name: Lint (ruff)
         run: .venv/bin/ruff check .

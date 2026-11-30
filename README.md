@@ -112,7 +112,12 @@ For a built deployment, run `make build-ui`; FastAPI then serves the static app 
 Connection settings. The Docker build includes this compiled frontend automatically.
 Vite is used only for local development. Node is not needed in the runtime image.
 The previous Streamlit UI is available with `make streamlit` after installing
-`requirements-ui.txt`; it is no longer the default.
+`requirements-ui.txt`; it is no longer the default. Refresh its lock and install it with
+`make update-streamlit`. This constrains shared packages to `uv.lock`, pins Streamlit
+1.67 and Pillow 13, and drops the obsolete Tornado dependency. When upgrading an
+existing environment, an unused old Tornado installation can be removed with
+`uv pip uninstall --python .venv tornado`; `uv pip check --python .venv` verifies
+that the installed dependency set remains compatible.
 
 The equivalent manual setup is below.
 
