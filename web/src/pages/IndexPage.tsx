@@ -109,7 +109,7 @@ export function IndexPage({
           <h2>Rebuild every document?</h2>
           <p>
             This recomputes all embeddings and may take several minutes.{" "}
-            {workspace?.embedding_provider === "mistral"
+            {workspace?.embedding_provider === "openrouter"
               ? "Your configured hosted embedding provider may charge for this operation."
               : "Your configured embedding model will process the entire corpus."}{" "}
             The current index stays available until the replacement is complete.

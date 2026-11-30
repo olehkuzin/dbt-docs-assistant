@@ -11,8 +11,8 @@ from scripts.run_local import OLLAMA_URL, local_environment, main
 
 
 def test_launcher_overrides_hosted_provider_settings(monkeypatch) -> None:
-    monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "mistral")
-    monkeypatch.setenv("RAG_LLM_PROVIDER", "mistral")
+    monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "openrouter")
+    monkeypatch.setenv("RAG_LLM_PROVIDER", "openrouter")
     env = local_environment("qwen3.8:27b")
     assert env["RAG_EMBEDDING_PROVIDER"] == env["RAG_LLM_PROVIDER"] == "ollama"
     assert env["RAG_EMBEDDING_MODEL"] == "qwen3-embedding:0.6b"
@@ -80,6 +80,7 @@ def test_launcher_cleans_up_owned_server_when_ingestion_fails(tmp_path, monkeypa
 
 
 def test_workspace_process_failure_cleans_up_api(monkeypatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "server-only-secret")
     import pytest
     from scripts.run_local import serve_workspace
 
@@ -101,7 +102,7 @@ def test_workspace_process_failure_cleans_up_api(monkeypatch) -> None:
     ui.terminate.assert_not_called()
     assert any("vite.js" in arg for arg in start.call_args_list[1].args[0])
     assert start.call_args_list[1].kwargs["env"]["RAG_LOCAL_UI_ADMIN_KEY"]
-    assert "MISTRAL_API_KEY" not in start.call_args_list[1].kwargs["env"]
+    assert "OPENROUTER_API_KEY" not in start.call_args_list[1].kwargs["env"]
     assert "RAG_ADMIN_API_KEY" not in start.call_args_list[1].kwargs["env"]
 
 

@@ -66,18 +66,17 @@ class HashEmbedder:
         return self._vector(text)
 
 
-class MistralEmbedder:
-    """Mistral hosted embeddings (requires MISTRAL_API_KEY).
+class OpenRouterEmbedder:
+    """OpenRouter hosted embeddings (requires OPENROUTER_API_KEY).
 
-    `mistral-embed` returns 1024-dimensional vectors. The returned dimension is
-    validated against the configured one, because a silent mismatch would
-    corrupt the persisted vector index.
+    Request the configured output dimension and validate the returned vectors
+    before they can enter the persisted index.
     """
 
-    API_URL = "https://api.mistral.ai/v1/embeddings"
+    API_URL = "https://openrouter.ai/api/v1/embeddings"
     MAX_BATCH = 64
 
-    def __init__(self, model: str = "mistral-embed", dim: int = 1024) -> None:
+    def __init__(self, model: str = "openai/text-embedding-3-small", dim: int = 1536) -> None:
         self.model = model
         self.dim = dim
 
@@ -96,28 +95,36 @@ class MistralEmbedder:
     def _call(self, texts: Sequence[str]) -> np.ndarray:
         resp = _post_with_retry(
             self.API_URL,
-            headers={"Authorization": f"Bearer {_require_env('MISTRAL_API_KEY')}"},
-            json={"input": list(texts), "model": self.model, "encoding_format": "float"},
+            headers={"Authorization": f"Bearer {_require_env('OPENROUTER_API_KEY')}"},
+            json={
+                "input": list(texts),
+                "model": self.model,
+                "dimensions": self.dim,
+                "encoding_format": "float",
+            },
         )
-        rows = sorted(resp.json()["data"], key=lambda d: d["index"])
-        if [r["index"] for r in rows] != list(range(len(texts))):
-            raise ValueError("invalid embedding response indices")
-        vectors = np.asarray([r["embedding"] for r in rows], dtype=np.float32)
-        if len(vectors) != len(texts):
-            raise RuntimeError(
-                f"Mistral returned {len(vectors)} embeddings for {len(texts)} inputs"
-            )
+        data = _openrouter_data(resp)
+        try:
+            rows = sorted(data["data"], key=lambda d: d["index"])
+            if [r["index"] for r in rows] != list(range(len(texts))):
+                raise ValueError("invalid embedding response indices")
+            vectors = np.asarray([r["embedding"] for r in rows], dtype=np.float32)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ProviderError("OpenRouter returned an invalid embeddings response") from exc
         if vectors.ndim != 2 or not np.isfinite(vectors).all():
-            raise ValueError("invalid embedding values")
+            raise ProviderError("OpenRouter returned invalid embedding values")
         if vectors.shape[1] != self.dim:
-            raise ValueError(
+            raise ProviderError(
                 f"embedding dim mismatch: {self.model} returned {vectors.shape[1]}, "
                 f"but RAG_EMBEDDING_DIM is {self.dim}. "
                 f"Set RAG_EMBEDDING_DIM={vectors.shape[1]} and re-ingest."
             )
         # L2-normalise so cosine similarity == dot product in the local store
-        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-        return vectors / np.where(norms == 0, 1.0, norms)
+        norms = np.linalg.norm(vectors.astype(np.float64), axis=1, keepdims=True)
+        if np.any(norms == 0):
+            raise ProviderError("OpenRouter returned a zero embedding")
+        normalized: np.ndarray = (vectors / norms).astype(np.float32)
+        return normalized
 
 
 class OllamaEmbedder:
@@ -288,30 +295,37 @@ class ProviderError(RuntimeError):
     """Provider call failed with an actionable, user-facing message."""
 
 
+def _openrouter_data(response: Any) -> dict[str, Any]:
+    """Reject malformed JSON and API errors, including errors returned with HTTP 200."""
+    try:
+        data = response.json()
+    except (TypeError, ValueError) as exc:
+        raise ProviderError("OpenRouter returned invalid JSON") from exc
+    if not isinstance(data, dict) or "error" in data:
+        raise ProviderError("OpenRouter returned an invalid or failed response")
+    return data
+
+
 def _describe_http_error(resp: Any, url: str) -> str:
     """Turn a provider HTTP error into something a human can act on."""
-    try:
-        detail = resp.json().get("detail") or resp.json().get("message")
-    except Exception:
-        detail = resp.text[:300]
-
     status = resp.status_code
     if status in {401, 403}:
         hint = (
-            "MISTRAL_API_KEY is missing, invalid, or expired.\n"
-            "  Check the key at https://console.mistral.ai/ and put the current "
-            "value in .env as MISTRAL_API_KEY=..."
+            "OPENROUTER_API_KEY is missing, invalid, or expired.\n"
+            "  Check the key at https://openrouter.ai/settings/keys/ and put the current "
+            "value in .env as OPENROUTER_API_KEY=..."
         )
     elif status == 402:
-        hint = "Mistral account has no remaining credit; check plan/billing."
+        hint = "OpenRouter account has no remaining credit; check plan/billing."
     elif status == 404:
         hint = "Model or endpoint not found; check RAG_EMBEDDING_MODEL / RAG_LLM_MODEL."
-    elif status == 422:
-        hint = "Mistral rejected the request payload (often a bad model name or input)."
+    elif status in {400, 422}:
+        hint = "OpenRouter rejected the request payload (often a bad model name or input)."
     else:
         hint = "Unexpected provider error."
 
-    return f"{status} from {url}\n  detail: {detail}\n  {hint}"
+    # Upstream payloads can echo credentials or input text; keep errors local.
+    return f"{status} from {url}\n  {hint}"
 
 
 def build_embedder(
@@ -320,8 +334,8 @@ def build_embedder(
     match provider:
         case "hash":
             return HashEmbedder(dim=dim)
-        case "mistral":
-            return MistralEmbedder(model=model, dim=dim)
+        case "openrouter":
+            return OpenRouterEmbedder(model=model, dim=dim)
         case "ollama":
             return OllamaEmbedder(model, dim, ollama_url)
         case _:
@@ -368,37 +382,10 @@ class LexicalReranker:
         return scores
 
 
-class CohereReranker:
-    """Cohere hosted rerank (requires COHERE_API_KEY)."""
-
-    def __init__(self, model: str = "rerank-v3.5") -> None:
-        self.model = model
-
-    def rerank(self, query: str, passages: Sequence[str]) -> list[float]:
-        import httpx
-
-        resp = httpx.post(
-            "https://api.cohere.com/v2/rerank",
-            headers={"Authorization": f"Bearer {_require_env('COHERE_API_KEY')}"},
-            json={
-                "model": self.model,
-                "query": query,
-                "documents": list(passages),
-                "top_n": len(passages),
-            },
-            timeout=60.0,
-        )
-        resp.raise_for_status()
-        results = sorted(resp.json()["results"], key=lambda r: r["index"])
-        return [float(r["relevance_score"]) for r in results]
-
-
 def build_reranker(provider: str) -> Reranker:
     match provider:
         case "lexical" | "local":
             return LexicalReranker()
-        case "cohere":
-            return CohereReranker()
         case _:
             raise ValueError(f"unknown reranker provider: {provider}")
 
@@ -468,14 +455,14 @@ class FakeLLM:
         return answer, len(system + user) // 4, len(answer) // 4
 
 
-class MistralLLM:
-    """Mistral chat completions via REST (requires MISTRAL_API_KEY).
+class OpenRouterLLM:
+    """OpenRouter chat completions via REST (requires OPENROUTER_API_KEY).
 
     Uses `response_format=json_object` so strict-mode JSON parsing is reliable
     rather than a best-effort retry.
     """
 
-    API_URL = "https://api.mistral.ai/v1/chat/completions"
+    API_URL = "https://openrouter.ai/api/v1/chat/completions"
 
     def __init__(self, model: str, temperature: float = 0.0) -> None:
         self.model = model
@@ -485,36 +472,40 @@ class MistralLLM:
         resp = _post_with_retry(
             self.API_URL,
             headers={
-                "Authorization": f"Bearer {_require_env('MISTRAL_API_KEY')}",
+                "Authorization": f"Bearer {_require_env('OPENROUTER_API_KEY')}",
                 "Content-Type": "application/json",
             },
             json={
                 "model": self.model,
                 "temperature": self.temperature,
-                # Mistral rejects greedy decoding (temperature 0) unless top_p is exactly 1,
-                # and the model default is not 1
                 "top_p": 1.0,
+                "stream": False,
                 "max_tokens": max_tokens,
                 "response_format": {"type": "json_object"},
+                "provider": {"require_parameters": True},
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
             },
         )
-        data = resp.json()
-        choice = data["choices"][0]
-        content = _message_text(choice["message"]["content"]).strip()
-        usage = data.get("usage") or {}
-        if not content and choice.get("finish_reason") == "length":
-            # reasoning models (mistral-large-latest is one) spend max_tokens on
-            # thinking first; an empty, truncated reply is a config error, not an abstention
+        data = _openrouter_data(resp)
+        try:
+            choice = data["choices"][0]
+            content = _message_text(choice["message"]["content"]).strip()
+            usage = data.get("usage") or {}
+            in_tokens = int(usage.get("prompt_tokens", 0))
+            out_tokens = int(usage.get("completion_tokens", 0))
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+            raise ProviderError("OpenRouter returned an invalid chat response") from exc
+        if choice.get("finish_reason") == "length":
             raise ProviderError(
-                f"{self.model} hit max_tokens={max_tokens} before producing an answer "
-                f"({usage.get('completion_tokens', '?')} completion tokens, mostly reasoning).\n"
+                f"{self.model} hit max_tokens={max_tokens} before completing an answer.\n"
                 "  Raise RAG_LLM_MAX_TOKENS (4096 is the default)."
             )
-        return content, int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+        if choice.get("finish_reason") in {"error", "content_filter", "tool_calls"} or not content:
+            raise ProviderError("OpenRouter did not return a complete text answer")
+        return content, in_tokens, out_tokens
 
 
 class OllamaLLM:
@@ -565,7 +556,7 @@ class OllamaLLM:
 def _message_text(content: Any) -> str:
     """Chat message content as text.
 
-    Mistral returns either a plain string or a list of typed chunks
+    Routed models may return either a plain string or a list of typed chunks
     (`{"type": "text", "text": ...}`, plus e.g. thinking/reference chunks). Only
     text chunks are the answer; anything else would corrupt the JSON payload.
     """
@@ -589,8 +580,8 @@ def build_llm(
     match provider:
         case "fake":
             return FakeLLM()
-        case "mistral":
-            return MistralLLM(model=model)
+        case "openrouter":
+            return OpenRouterLLM(model=model)
         case "ollama":
             return OllamaLLM(model, ollama_url, context_budget)
         case _:

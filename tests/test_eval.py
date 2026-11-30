@@ -10,7 +10,6 @@ import json
 from pathlib import Path
 
 import pytest
-from app.observability.tracing import estimate_cost
 from eval.run_eval import (
     EvalQuestion,
     QuestionResult,
@@ -195,19 +194,6 @@ def test_mean_cost_ignores_unknown_entries() -> None:
     assert _mean_cost([_result(cost_usd=0.2), _result(cost_usd=None)]) == pytest.approx(0.2)
 
 
-# --- pricing --------------------------------------------------------------
-
-
-def test_estimate_cost_known_model() -> None:
-    cost = estimate_cost("mistral-large-latest", 1_000_000, 1_000_000)
-    assert cost == pytest.approx(2.0 + 6.0)
-
-
-def test_estimate_cost_unknown_model_is_none() -> None:
-    # distinguishes "unknown/offline" from "free"
-    assert estimate_cost("some-unknown-model", 100, 100) is None
-
-
 # --- rendering / dataset --------------------------------------------------
 
 
@@ -278,13 +264,13 @@ def test_eval_question_defaults() -> None:
 
 
 def test_eval_settings_ignore_env_embedding_dim(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Regression: the hash embedder inherited RAG_EMBEDDING_DIM=1024 from a Mistral .env."""
+    """The hash embedder must not inherit a hosted model's dimension from dotenv."""
     from eval.run_eval import eval_settings
 
     monkeypatch.setenv("RAG_EMBEDDING_DIM", "1024")
     corpus = Path("data/corpus")
     assert eval_settings(corpus, "fake", "hash").embedding_dim == 512
-    assert eval_settings(corpus, "fake", "mistral").embedding_dim == 1024
+    assert eval_settings(corpus, "fake", "openrouter").embedding_dim == 1536
     assert eval_settings(corpus, "fake", "hash", embedding_dim=256).embedding_dim == 256
 
 
@@ -296,7 +282,7 @@ def test_eval_index_dir_changes_with_vector_affecting_settings(tmp_path: Path) -
         base,
         base.model_copy(update={"embedding_dim": 256}),
         base.model_copy(update={"chunk_max_chars": 900}),
-        base.model_copy(update={"embedding_provider": "mistral"}),
+        base.model_copy(update={"embedding_provider": "openrouter"}),
     ]
     dirs = {index_dir_for(s, "structure", tmp_path) for s in variants}
     assert len(dirs) == len(variants)

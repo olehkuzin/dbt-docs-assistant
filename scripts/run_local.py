@@ -122,8 +122,7 @@ def serve_workspace(env: dict[str, str]) -> None:
         }
         for secret in (
             "RAG_ADMIN_API_KEY",
-            "MISTRAL_API_KEY",
-            "COHERE_API_KEY",
+            "OPENROUTER_API_KEY",
             "RAG_QDRANT_API_KEY",
         ):
             env.pop(secret, None)

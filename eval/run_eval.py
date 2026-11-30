@@ -322,7 +322,7 @@ class VariantReport:
 
 
 HASH_EMBEDDING_DIM = 512  # the offline hash embedder's documented dimension
-MISTRAL_EMBEDDING_DIM = 1024
+OPENROUTER_EMBEDDING_DIM = 1536
 
 
 def eval_settings(
@@ -337,10 +337,10 @@ def eval_settings(
     """Settings for an eval run, pinned so results do not depend on the developer's `.env`.
 
     `.env` is exported into the environment for API keys, which would otherwise
-    leak e.g. RAG_EMBEDDING_DIM=1024 (set for Mistral) into a hash-embedder run.
+    leak e.g. RAG_EMBEDDING_DIM=1024 (set for a semantic model) into a hash-embedder run.
     """
     if embedding_dim is None:
-        embedding_dim = {"mistral": MISTRAL_EMBEDDING_DIM, "ollama": 1024}.get(
+        embedding_dim = {"openrouter": OPENROUTER_EMBEDDING_DIM, "ollama": 1024}.get(
             embedder, HASH_EMBEDDING_DIM
         )
     # Explicit defaults outrank both environment and dotenv for every field.
@@ -613,14 +613,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--llm",
         default="fake",
-        choices=["fake", "mistral", "ollama"],
-        help="LLM provider for generation metrics (mistral needs MISTRAL_API_KEY)",
+        choices=["fake", "openrouter", "ollama"],
+        help="LLM provider for generation metrics (openrouter needs OPENROUTER_API_KEY)",
     )
     parser.add_argument(
         "--embedder",
         default="hash",
-        choices=["hash", "mistral", "ollama"],
-        help="embedding provider (mistral uses RAG_EMBEDDING_DIM, default 1024)",
+        choices=["hash", "openrouter", "ollama"],
+        help="embedding provider (OpenRouter: 1536 dimensions; override with --embedding-dim)",
     )
     parser.add_argument(
         "--embedding-dim", type=int, default=None, help="override embedding dimension"
@@ -696,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
         "corpus": args.corpus,
         "corpus_digest": corpus_digest(Path(args.corpus)),
         "dataset_digest": hashlib.sha256(Path(args.dataset).read_bytes()).hexdigest(),
-        "cost_scope": "successful_llm_completion_only_excludes_embeddings_retries_and_failures",
+        "cost_scope": "unavailable_use_provider_billing",
         "settings": settings_summary(base_settings),
         "variants": [r.to_dict() for r in reports],
         "table": table,

@@ -65,7 +65,7 @@ class LocalVectorStore:
     def __init__(self, path: Path, dim: int, embedding_id: str = "") -> None:
         self.path = Path(path)
         self.dim = dim
-        # e.g. "mistral:mistral-embed" — lets load() detect a provider switch
+        # e.g. "openrouter:openai/text-embedding-3-small" — lets load() detect a provider switch
         self.embedding_id = embedding_id
         self._snap = _Snapshot(np.zeros((0, dim), dtype=np.float32), ())
         # set by load() when an incompatible index was set aside

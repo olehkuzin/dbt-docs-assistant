@@ -10,12 +10,12 @@ services:
       RAG_API_KEY: ${RAG_API_KEY:?set a query API key with at least 24 characters}
       RAG_ADMIN_API_KEY: ${RAG_ADMIN_API_KEY:?set a different admin API key with at least 24 characters}
       RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-hash}
-      RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-mistral-embed}
+      RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-openai/text-embedding-3-small}
       RAG_EMBEDDING_DIM: ${RAG_EMBEDDING_DIM:-512}
       RAG_LLM_PROVIDER: ${RAG_LLM_PROVIDER:-fake}
       RAG_OLLAMA_URL: ${RAG_OLLAMA_URL:-http://host.docker.internal:11434}
-      RAG_LLM_MODEL: ${RAG_LLM_MODEL:-mistral-large-latest}
-      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+      RAG_LLM_MODEL: ${RAG_LLM_MODEL:-openai/gpt-4o-mini}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     volumes:
       - ./data/corpus:/app/data/corpus:ro
       - index:/app/data

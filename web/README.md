@@ -22,6 +22,18 @@ in Connection settings, or provide `RAG_API_KEY` and `RAG_LOCAL_UI_ADMIN_KEY` to
 the Node process. Never put credentials in variables prefixed `VITE_`.
 The automatic local proxy is loopback-only and rejects cross-origin API requests.
 
+Inference providers are configured on the backend: OpenRouter for hosted chat
+and embeddings, or Ollama for local inference. The browser's Connection settings
+accept RAG query/admin credentials, never an OpenRouter key. Keep
+`OPENROUTER_API_KEY` in the backend environment or root `.env`; it is stripped
+from the local frontend process environment. Changing providers does not require
+rebuilding the frontend. See [the migration guide](../docs/provider-migration.md)
+for model selection, index rebuilding, Docker, and evaluation steps.
+
+The Index page identifies the current embedding/chat providers and warns about
+possible hosted charges before a full rebuild. Displayed costs remain unknown
+(`null` in the API); token counts and request outcomes remain available in Traces.
+
 `src/api.ts` owns HTTP and in-memory credentials; `src/types.ts` defines API
 contracts; `src/chat.ts` bounds tab-local conversation storage and history;
 `src/components/` holds reusable rendering; `src/pages/` holds the four pages.

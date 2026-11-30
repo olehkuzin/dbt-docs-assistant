@@ -156,7 +156,7 @@ def test_incompatible_index_is_quarantined_not_fatal(tmp_path) -> None:
     old.upsert([_chunk("a", "text")], np.zeros((1, 8), np.float32))
     old.save()
 
-    new = LocalVectorStore(path, dim=4, embedding_id="mistral:mistral-embed")
+    new = LocalVectorStore(path, dim=4, embedding_id="openrouter:openai/text-embedding-3-small")
     new.load()  # must not raise
 
     assert new.count() == 0, "stale index should not be served"
@@ -167,7 +167,9 @@ def test_incompatible_index_is_quarantined_not_fatal(tmp_path) -> None:
     # and the fresh store is fully usable
     new.upsert([_chunk("b", "text")], np.zeros((1, 4), np.float32))
     new.save()
-    reloaded = LocalVectorStore(path, dim=4, embedding_id="mistral:mistral-embed")
+    reloaded = LocalVectorStore(
+        path, dim=4, embedding_id="openrouter:openai/text-embedding-3-small"
+    )
     reloaded.load()
     assert reloaded.count() == 1
     assert reloaded.quarantined_reason is None
@@ -179,10 +181,10 @@ def test_provider_switch_is_quarantined(tmp_path) -> None:
     old.upsert([_chunk("a", "t")], np.zeros((1, 4), np.float32))
     old.save()
 
-    new = LocalVectorStore(path, dim=4, embedding_id="mistral:mistral-embed")
+    new = LocalVectorStore(path, dim=4, embedding_id="openrouter:openai/text-embedding-3-small")
     new.load()
     assert new.count() == 0
-    assert "mistral:mistral-embed" in (new.quarantined_reason or "")
+    assert "openrouter:openai/text-embedding-3-small" in (new.quarantined_reason or "")
 
 
 def test_corrupt_index_is_quarantined(tmp_path) -> None:

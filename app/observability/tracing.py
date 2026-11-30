@@ -19,29 +19,6 @@ from typing import Any
 
 from app.locking import BusyError, process_lock
 
-# approximate USD per 1M tokens; override as models change
-PRICING = {
-    # USD per 1M tokens; approximate Mistral public list prices. Override as needed.
-    "mistral-large-latest": {"input": 2.0, "output": 6.0},
-    "mistral-medium-latest": {"input": 0.4, "output": 2.0},
-    "mistral-small-latest": {"input": 0.1, "output": 0.3},
-    "open-mistral-nemo": {"input": 0.15, "output": 0.15},
-}
-
-
-def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
-    """Estimated USD cost, or None when the model has no known pricing.
-
-    Returning None (rather than 0.0) keeps "unknown/offline" distinguishable from
-    "genuinely free" in traces and eval reports.
-    """
-    price = PRICING.get(model)
-    if not price:
-        return None
-    return (input_tokens / 1_000_000) * price["input"] + (output_tokens / 1_000_000) * price[
-        "output"
-    ]
-
 
 @dataclass(slots=True)
 class TraceRecord:
@@ -63,7 +40,7 @@ class TraceRecord:
     answer_status: str = ""
     error: str | None = None
     timestamp: float = field(default_factory=time.time)
-    cost_scope: str = "successful_llm_completion_only_excludes_embeddings_retries_and_failures"
+    cost_scope: str = "unavailable_use_provider_billing"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
