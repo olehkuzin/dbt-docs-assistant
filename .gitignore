@@ -26,3 +26,15 @@ build/
 
 # editor
 .idea/
+
+# Runtime coordination beside shared indexes and corpus snapshots
+data/*.lock
+data/*.admission/
+eval/*.lock
+
+# React workbench build outputs
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+app/web_dist/
+data/eval_workbench/

@@ -35,15 +35,15 @@ def test_build_context_numbers_chunks() -> None:
 
 
 def test_strict_prompt_includes_abstain_rule() -> None:
-    system, user, _ = build_prompt("q?", [_scored("a", "text")], "strict")
+    system, user, _ = build_prompt("q?", [_scored("a", "x")], "strict")
     assert "found" in system
     assert "CONTEXT:" in user
     assert "QUESTION: q?" in user
 
 
 def test_parse_resolves_citations_to_metadata() -> None:
-    _, lookup = build_context([_scored("a", "text", section="Incremental")])
-    raw = json.dumps({"found": True, "answer": "Yes", "citations": ["c1"], "confidence": 0.9})
+    _, lookup = build_context([_scored("a", "Yes", section="Incremental")])
+    raw = json.dumps({"found": True, "answer": "Yes [c1]", "citations": ["c1"], "confidence": 0.9})
     result, err = parse_response(raw, lookup, "strict")
     assert err is None
     assert result.found is True
@@ -53,15 +53,15 @@ def test_parse_resolves_citations_to_metadata() -> None:
 
 
 def test_parse_handles_fenced_json() -> None:
-    _, lookup = build_context([_scored("a", "text")])
-    raw = '```json\n{"found": true, "answer": "x", "citations": ["c1"]}\n```'
+    _, lookup = build_context([_scored("a", "x")])
+    raw = '```json\n{"found": true, "answer": "x [c1]", "citations": ["c1"]}\n```'
     result, err = parse_response(raw, lookup, "strict")
     assert err is None
     assert result.found is True
 
 
 def test_strict_mode_abstains_without_citations() -> None:
-    _, lookup = build_context([_scored("a", "text")])
+    _, lookup = build_context([_scored("a", "x")])
     raw = json.dumps({"found": True, "answer": "unsupported claim", "citations": []})
     result, err = parse_response(raw, lookup, "strict")
     assert result.found is False
@@ -69,30 +69,31 @@ def test_strict_mode_abstains_without_citations() -> None:
 
 
 def test_strict_mode_abstains_on_bad_json() -> None:
-    _, lookup = build_context([_scored("a", "text")])
+    _, lookup = build_context([_scored("a", "x")])
     result, err = parse_response("not json at all", lookup, "strict")
     assert result.found is False
     assert err == "unparseable_json"
 
 
 def test_basic_mode_accepts_plain_text() -> None:
-    _, lookup = build_context([_scored("a", "text")])
+    _, lookup = build_context([_scored("a", "x")])
     result, err = parse_response("just prose", lookup, "basic")
     assert result.found is True
     assert result.answer == "just prose"
     assert err is None
 
 
-def test_unknown_citation_ids_are_ignored() -> None:
-    _, lookup = build_context([_scored("a", "text")])
-    raw = json.dumps({"found": True, "answer": "x", "citations": ["c1", "c99"]})
+def test_unknown_citation_ids_are_rejected() -> None:
+    _, lookup = build_context([_scored("a", "x")])
+    raw = json.dumps({"found": True, "answer": "x [c1]", "citations": ["c1", "c99"]})
     result, _ = parse_response(raw, lookup, "strict")
-    assert [c.chunk_id for c in result.citations] == ["a"]
+    assert not result.found
+    assert result.parse_error == "citation_unknown"
 
 
 def test_confidence_is_clamped() -> None:
-    _, lookup = build_context([_scored("a", "text")])
-    raw = json.dumps({"found": True, "answer": "x", "citations": ["c1"], "confidence": 5})
+    _, lookup = build_context([_scored("a", "x")])
+    raw = json.dumps({"found": True, "answer": "x [c1]", "citations": ["c1"], "confidence": 5})
     result, _ = parse_response(raw, lookup, "strict")
     assert result.confidence == 1.0
 
@@ -130,7 +131,7 @@ def _answer_with_code() -> str:
             "found": True,
             "answer": (
                 "Use this model:\n```sql\nselect * from {{ ref('orders') }}\n```\n"
-                "Then run dbt build."
+                "Then run dbt build. [c1]"
             ),
             "citations": ["c1"],
             "confidence": 0.9,
@@ -140,7 +141,9 @@ def _answer_with_code() -> str:
 
 def test_json_answer_containing_a_code_fence_parses_in_strict_mode() -> None:
     """Regression: the fence regex used to grab the SQL inside the JSON and abstain."""
-    _, lookup = build_context([_scored("a", "text")])
+    _, lookup = build_context(
+        [_scored("a", json.loads(_answer_with_code())["answer"].replace(" [c1]", ""))]
+    )
     result, err = parse_response(_answer_with_code(), lookup, "strict")
     assert err is None
     assert result.found is True
@@ -149,7 +152,9 @@ def test_json_answer_containing_a_code_fence_parses_in_strict_mode() -> None:
 
 
 def test_json_answer_containing_a_code_fence_parses_in_basic_mode() -> None:
-    _, lookup = build_context([_scored("a", "text")])
+    _, lookup = build_context(
+        [_scored("a", json.loads(_answer_with_code())["answer"].replace(" [c1]", ""))]
+    )
     result, err = parse_response(_answer_with_code(), lookup, "basic")
     assert err is None
     assert result.found is True
@@ -158,7 +163,9 @@ def test_json_answer_containing_a_code_fence_parses_in_basic_mode() -> None:
 
 
 def test_fenced_json_whose_answer_contains_a_fence_parses() -> None:
-    _, lookup = build_context([_scored("a", "text")])
+    _, lookup = build_context(
+        [_scored("a", json.loads(_answer_with_code())["answer"].replace(" [c1]", ""))]
+    )
     raw = f"```json\n{_answer_with_code()}\n```"
     result, err = parse_response(raw, lookup, "strict")
     assert err is None
@@ -167,9 +174,12 @@ def test_fenced_json_whose_answer_contains_a_fence_parses() -> None:
 
 
 def test_json_after_prose_preamble_parses() -> None:
-    _, lookup = build_context([_scored("a", "text")])
-    raw = 'Here is the answer:\n{"found": true, "answer": "x", "citations": ["c1"]}\nHope it helps.'
+    _, lookup = build_context([_scored("a", "x")])
+    raw = (
+        'Here is the answer:\n{"found": true, "answer": "x [c1]", '
+        '"citations": ["c1"]}\nHope it helps.'
+    )
     result, err = parse_response(raw, lookup, "strict")
     assert err is None
     assert result.found is True
-    assert result.answer == "x"
+    assert result.answer == "x [c1]"

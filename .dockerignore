@@ -11,3 +11,8 @@ __pycache__
 .env.*
 !.env.example
 .idea
+
+web/node_modules
+web/dist
+app/web_dist
+design

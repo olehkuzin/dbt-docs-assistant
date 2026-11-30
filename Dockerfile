@@ -1,4 +1,11 @@
-FROM python:3.12-slim AS base
+FROM node:24-slim AS frontend
+WORKDIR /frontend
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY web ./
+RUN RAG_WEB_BASE=/app/ npm run build
+
+FROM python:3.12.13-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -6,16 +13,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# --- dependency layer (cached independently of source) ---
-COPY pyproject.toml README.md ./
-RUN pip install --upgrade pip && \
-    pip install fastapi "uvicorn[standard]" pydantic pydantic-settings numpy \
-    python-frontmatter PyYAML httpx tenacity
-
-# --- source ---
+# uv and Python are fixed releases; dependency resolution must match CI's lockfile.
+COPY --from=ghcr.io/astral-sh/uv:0.11.14 /uv /usr/local/bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/app/.venv
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --no-install-project
 COPY app ./app
+COPY --from=frontend /frontend/dist ./app/web_dist
 COPY scripts ./scripts
 COPY eval ./eval
+RUN uv sync --locked --no-dev --no-editable
+ENV PATH="/app/.venv/bin:$PATH"
 
 # run as a non-root user. The data dirs must exist in the image, owned by that
 # user: a named volume mounted on a missing path is created root-owned, and the

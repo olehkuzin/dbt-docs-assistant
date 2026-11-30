@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from dataclasses import replace as dc_replace
 
 from app.config import Settings
-from app.models import ScoredChunk
+from app.models import ScoredChunk, embedding_text
 from app.providers import Embedder, Reranker
 from app.retrieval.hybrid import BM25Index, reciprocal_rank_fusion
 from app.retrieval.store import VectorStore
@@ -83,17 +83,14 @@ class Retriever:
 
         candidates = vector_hits
         if cfg.enable_hybrid:
-            bm25_hits = self.bm25.search(query, cfg.bm25_candidates)
-            if doc_ids:
-                allowed = set(doc_ids)
-                bm25_hits = [h for h in bm25_hits if h.chunk.doc_id in allowed]
+            bm25_hits = self.bm25.search(query, cfg.bm25_candidates, doc_ids=doc_ids)
             stages["bm25"] = len(bm25_hits)
             candidates = reciprocal_rank_fusion([vector_hits, bm25_hits], k=self.settings.rrf_k)
         stages["after_fusion"] = len(candidates)
 
         if cfg.enable_rerank and self.reranker is not None and candidates:
             pool = candidates[: cfg.rerank_candidates]
-            scores = self.reranker.rerank(query, [c.chunk.text for c in pool])
+            scores = self.reranker.rerank(query, [embedding_text(c.chunk) for c in pool])
             pool = [
                 dc_replace(item, rerank_score=score, score=score)
                 for item, score in zip(pool, scores, strict=True)

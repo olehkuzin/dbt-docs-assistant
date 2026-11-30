@@ -8,6 +8,8 @@ the embedder sees markup noise instead of prose.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 from pathlib import Path
 
@@ -62,22 +64,40 @@ def _decode_entities(text: str) -> str:
 
 def clean_markdown(raw: str) -> str:
     """Strip MDX/JSX scaffolding and normalise whitespace, preserving prose + code."""
-    text = _JSX_COMMENT_RE.sub("", raw)
+    # Protect fenced and inline code before applying markup rules to prose.
+    code: list[str] = []
+    lines = raw.splitlines(keepends=True)
+    from app.ingestion.chunker import _fence_state_flags
+
+    flags = _fence_state_flags([line.rstrip("\r\n") for line in lines])
+
+    def protect(match: re.Match[str]) -> str:
+        code.append(match.group(0))
+        return f"\x00CODE{len(code) - 1}\x00"
+
+    parts = []
+    for line, fenced in zip(lines, flags, strict=True):
+        if fenced:
+            code.append(line.rstrip("\r\n"))
+            parts.append(f"\x00CODE{len(code) - 1}\x00" + ("\n" if line.endswith("\n") else ""))
+        else:
+            parts.append(re.sub(r"(`+)(.*?)\1", protect, line))
+    text = "".join(parts)
+    text = _JSX_COMMENT_RE.sub("", text)
     text = _IMPORT_RE.sub("", text)
     text = _ADMONITION_RE.sub("", text)
     text = _JSX_TAG_RE.sub("", text)
     text = _HTML_TAG_RE.sub("", text)
     text = _decode_entities(text)
-    # trim trailing spaces, collapse blank runs
     text = "\n".join(line.rstrip() for line in text.splitlines())
-    text = _MULTI_NL_RE.sub("\n\n", text)
-    return text.strip()
+    text = _MULTI_NL_RE.sub("\n\n", text).strip()
+    return re.sub(r"\x00CODE(\d+)\x00", lambda m: code[int(m.group(1))], text)
 
 
 def _slug_from_path(rel_path: str) -> str:
-    slug = rel_path.removesuffix(".md").removesuffix(".mdx")
-    slug = slug.replace("\\", "/").replace("/", "__")
-    return re.sub(r"[^a-zA-Z0-9_.-]+", "-", slug)
+    # Keep a readable prefix; hash the full path to avoid lossy slug collisions.
+    readable = re.sub(r"[^a-zA-Z0-9_.-]+", "-", rel_path)[:80]
+    return f"{readable}-{hashlib.sha256(rel_path.encode()).hexdigest()}"
 
 
 def _hash(text: str) -> str:
@@ -127,7 +147,13 @@ def parse_file(path: Path, root: Path) -> ParsedDocument | None:
         rel_path=rel_path,
         title=title,
         text=cleaned,
-        content_hash=_hash(cleaned),
+        content_hash=_hash(
+            json.dumps(
+                {"text": cleaned, "title": title, "metadata": metadata},
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+        ),
         metadata=metadata,
     )
 
@@ -141,9 +167,19 @@ def _first_heading(text: str) -> str | None:
 
 def discover_docs(corpus_dir: Path) -> list[Path]:
     """All markdown/MDX files under the corpus dir, deterministic order."""
-    files = [
-        p
-        for p in corpus_dir.rglob("*")
-        if p.is_file() and p.suffix.lower() in {".md", ".mdx"} and "node_modules" not in p.parts
-    ]
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    files = []
+    for directory, names, filenames in os.walk(corpus_dir, onerror=fail, followlinks=False):
+        names[:] = [name for name in names if name != "node_modules"]
+        if any((Path(directory) / name).is_symlink() for name in names):
+            raise OSError("symlink directories are not supported in the corpus")
+        for name in filenames:
+            path = Path(directory) / name
+            if path.suffix.lower() in {".md", ".mdx"}:
+                if path.is_symlink():
+                    raise OSError("symlink documents are not supported in the corpus")
+                files.append(path)
     return sorted(files)

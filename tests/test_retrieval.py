@@ -162,7 +162,7 @@ def test_incompatible_index_is_quarantined_not_fatal(tmp_path) -> None:
     assert new.count() == 0, "stale index should not be served"
     assert new.quarantined_reason is not None
     assert new.quarantined_to is not None and new.quarantined_to.exists()
-    assert not path.exists(), "stale dir is moved aside, leaving a clean path"
+    assert not (path / "index.npz").exists()
 
     # and the fresh store is fully usable
     new.upsert([_chunk("b", "text")], np.zeros((1, 4), np.float32))
@@ -193,9 +193,15 @@ def test_corrupt_index_is_quarantined(tmp_path) -> None:
     store.upsert([_chunk("a", "t")], np.zeros((1, 4), np.float32))
     store.save()
 
-    payloads = json.loads((path / "payloads.json").read_text())
-    payloads.append(dict(payloads[0], chunk_id="ghost"))
-    (path / "payloads.json").write_text(json.dumps(payloads))
+    with np.load(path / "index.npz", allow_pickle=False) as data:
+        vectors = data["vectors"]
+        state = json.loads(data["state"].tobytes())
+    state["payloads"].append(dict(state["payloads"][0], chunk_id="ghost"))
+    np.savez(
+        path / "index.npz",
+        vectors=vectors,
+        state=np.frombuffer(json.dumps(state).encode(), dtype=np.uint8),
+    )
 
     broken = LocalVectorStore(path, dim=4)
     broken.load()

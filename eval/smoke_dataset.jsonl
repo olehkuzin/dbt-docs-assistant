@@ -1,0 +1,2 @@
+{"id":"models","type":"lookup","question":"How do models transform warehouse data?","reference_answer":"Models transform warehouse data using SQL select statements.","gold_docs":["models.md"],"gold_keywords":["SQL"],"answerable":true}
+{"id":"tests","type":"lookup","question":"How do data tests validate uniqueness constraints?","reference_answer":"Data tests validate uniqueness and not_null constraints.","gold_docs":["tests.md"],"gold_keywords":["uniqueness"],"answerable":true}

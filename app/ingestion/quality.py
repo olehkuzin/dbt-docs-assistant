@@ -99,15 +99,11 @@ def check_chunks(chunks: list[Chunk], settings: Settings) -> tuple[list[Chunk], 
             continue
 
         if len(text) < settings.chunk_min_chars:
-            report.dropped.append(
+            report.warnings.append(
                 QualityIssue(
-                    chunk.chunk_id,
-                    chunk.doc_path,
-                    "too_short",
-                    f"{len(text)} < {settings.chunk_min_chars} chars",
+                    chunk.chunk_id, chunk.doc_path, "short", "retained concise source content"
                 )
             )
-            continue
 
         missing = _required_metadata_missing(chunk)
         if missing:

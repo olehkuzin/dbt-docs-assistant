@@ -2,20 +2,23 @@ services:
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       RAG_CORPUS_DIR: /app/data/corpus
       RAG_INDEX_DIR: /app/data/index
       RAG_VECTOR_STORE: local
-      RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-mistral}
+      RAG_API_KEY: ${RAG_API_KEY:?set a query API key with at least 24 characters}
+      RAG_ADMIN_API_KEY: ${RAG_ADMIN_API_KEY:?set a different admin API key with at least 24 characters}
+      RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-hash}
       RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-mistral-embed}
-      RAG_EMBEDDING_DIM: ${RAG_EMBEDDING_DIM:-1024}
-      RAG_LLM_PROVIDER: ${RAG_LLM_PROVIDER:-mistral}
+      RAG_EMBEDDING_DIM: ${RAG_EMBEDDING_DIM:-512}
+      RAG_LLM_PROVIDER: ${RAG_LLM_PROVIDER:-fake}
+      RAG_OLLAMA_URL: ${RAG_OLLAMA_URL:-http://host.docker.internal:11434}
       RAG_LLM_MODEL: ${RAG_LLM_MODEL:-mistral-large-latest}
-      MISTRAL_API_KEY: ${MISTRAL_API_KEY:?set MISTRAL_API_KEY in .env}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
     volumes:
       - ./data/corpus:/app/data/corpus:ro
-      - index:/app/data/index
+      - index:/app/data
     healthcheck:
       test:
         - CMD

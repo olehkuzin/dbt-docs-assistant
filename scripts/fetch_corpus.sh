@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# Fetch the dbt documentation corpus (sparse checkout of website/docs).
-# Usage: ./scripts/fetch_corpus.sh [dest_dir]
+# Usage: scripts/fetch_corpus.sh [destination] <40-character upstream commit>
 set -euo pipefail
-
 DEST="${1:-data/corpus}"
-REPO="https://github.com/dbt-labs/docs.getdbt.com.git"
+REV="${2:-${DBT_DOCS_REVISION:-}}"
+if [[ ! "$REV" =~ ^[0-9a-f]{40}$ ]]; then
+  echo 'Specify a full dbt docs commit as argument 2 or DBT_DOCS_REVISION.' >&2
+  exit 2
+fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-
-echo "cloning docs (sparse, blobless)..."
-git clone --depth 1 --filter=blob:none --sparse "$REPO" "$TMP/docs"
+git init -q "$TMP/docs"
+git -C "$TMP/docs" remote add origin https://github.com/dbt-labs/docs.getdbt.com.git
+git -C "$TMP/docs" sparse-checkout init --cone
 git -C "$TMP/docs" sparse-checkout set website/docs
-
-mkdir -p "$DEST"
-cp -R "$TMP/docs/website/docs/." "$DEST/"
-
-count=$(find "$DEST" \( -name '*.md' -o -name '*.mdx' \) | wc -l | tr -d ' ')
-echo "corpus ready: $count files in $DEST"
+git -C "$TMP/docs" fetch --depth 1 --filter=blob:none origin "$REV"
+git -C "$TMP/docs" checkout --detach FETCH_HEAD
+python3 -m scripts.publish_corpus "$TMP/docs/website/docs" "$DEST" "$REV"

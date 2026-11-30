@@ -100,11 +100,15 @@ class MistralEmbedder:
             json={"input": list(texts), "model": self.model, "encoding_format": "float"},
         )
         rows = sorted(resp.json()["data"], key=lambda d: d["index"])
+        if [r["index"] for r in rows] != list(range(len(texts))):
+            raise ValueError("invalid embedding response indices")
         vectors = np.asarray([r["embedding"] for r in rows], dtype=np.float32)
         if len(vectors) != len(texts):
             raise RuntimeError(
                 f"Mistral returned {len(vectors)} embeddings for {len(texts)} inputs"
             )
+        if vectors.ndim != 2 or not np.isfinite(vectors).all():
+            raise ValueError("invalid embedding values")
         if vectors.shape[1] != self.dim:
             raise ValueError(
                 f"embedding dim mismatch: {self.model} returned {vectors.shape[1]}, "
@@ -116,6 +120,91 @@ class MistralEmbedder:
         return vectors / np.where(norms == 0, 1.0, norms)
 
 
+class OllamaEmbedder:
+    """Local semantic embeddings via Ollama, with strict shape and truncation checks."""
+
+    MAX_BATCH = 16
+    QWEN_QUERY_INSTRUCTION = (
+        "Instruct: Given a question about dbt, retrieve relevant documentation "
+        "passages that answer it.\nQuery:"
+    )
+
+    def __init__(self, model: str, dim: int, url: str = "http://127.0.0.1:11434") -> None:
+        self.model, self.dim, self.url = model, dim, url.rstrip("/")
+
+    def embed_documents(self, texts: Sequence[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dim), dtype=np.float32)
+        return np.vstack(
+            [
+                self._call(list(texts[start : start + self.MAX_BATCH]))
+                for start in range(0, len(texts), self.MAX_BATCH)
+            ]
+        )
+
+    def embed_query(self, text: str) -> np.ndarray:
+        if self.model.split(":", 1)[0] == "qwen3-embedding":
+            text = self.QWEN_QUERY_INSTRUCTION + text
+        vector: np.ndarray = self._call([text])[0]
+        return vector
+
+    def _call(self, texts: list[str]) -> np.ndarray:
+        data = _ollama_post(
+            self.url,
+            "/api/embed",
+            {
+                "model": self.model,
+                "input": texts,
+                "truncate": False,
+                "keep_alive": "5m",
+            },
+        )
+        try:
+            vectors = np.asarray(data["embeddings"], dtype=np.float32)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ProviderError("Ollama returned an invalid embeddings response") from exc
+        if vectors.shape != (len(texts), self.dim) or not np.isfinite(vectors).all():
+            raise ProviderError(
+                f"Ollama embedding shape {vectors.shape} does not match "
+                f"({len(texts)}, {self.dim}), or contains non-finite values. "
+                "Check RAG_EMBEDDING_MODEL and RAG_EMBEDDING_DIM, then re-ingest."
+            )
+        norms = np.linalg.norm(vectors.astype(np.float64), axis=1, keepdims=True)
+        if np.any(norms == 0):
+            raise ProviderError("Ollama returned a zero embedding")
+        normalized: np.ndarray = (vectors / norms).astype(np.float32)
+        return normalized
+
+
+def _ollama_post(url: str, route: str, payload: dict[str, object]) -> dict[str, Any]:
+    import httpx
+
+    try:
+        response = _bounded_post(url.rstrip("/") + route, headers={}, json=payload, trust_env=False)
+    except httpx.TransportError as exc:
+        raise ProviderError(f"Cannot connect to Ollama at {url}; start `ollama serve`.") from exc
+    if response.status_code >= 400:
+        if response.status_code == 404:
+            hint = f"Model not found. Run `ollama pull {payload['model']}`."
+        elif response.status_code in {400, 413, 422}:
+            hint = (
+                "Check model capabilities and input size; oversized embeddings are not truncated."
+            )
+        else:
+            hint = "Check the Ollama server logs and available memory."
+        raise ProviderError(f"Ollama returned HTTP {response.status_code}. {hint}")
+    data = response.json()
+    if not isinstance(data, dict) or data.get("error"):
+        raise ProviderError("Ollama returned an invalid or failed response")
+    return data
+
+
+def check_ollama_model(url: str, model: str, capability: str) -> bool:
+    """Inspect installed model capabilities without loading weights or doing inference."""
+    data = _ollama_post(url, "/api/show", {"model": model})
+    return capability in data.get("capabilities", [])
+
+
 def _require_env(name: str) -> str:
     import os
 
@@ -125,10 +214,50 @@ def _require_env(name: str) -> str:
     return value
 
 
+def _bounded_post(
+    url: str, headers: dict[str, str], json: dict[str, object], *, trust_env: bool = True
+) -> Any:
+    """Read provider responses incrementally, checking deadlines and memory limits."""
+    import httpx
+
+    from app.locking import remaining_seconds
+
+    timeout = httpx.Timeout(
+        remaining_seconds(),
+        connect=min(5, remaining_seconds()),
+        write=min(5, remaining_seconds()),
+        pool=min(1, remaining_seconds()),
+    )
+    with httpx.stream(
+        "POST", url, headers=headers, json=json, timeout=timeout, trust_env=trust_env
+    ) as response:
+        parts = []
+        size = 0
+        for part in response.iter_bytes():
+            remaining_seconds()
+            size += len(part)
+            if size > 16 * 1024 * 1024:
+                raise ProviderError("provider response exceeds size limit")
+            parts.append(part)
+        decoded_headers = {
+            k: v
+            for k, v in response.headers.items()
+            if k not in {"content-encoding", "content-length"}
+        }
+        return httpx.Response(
+            response.status_code,
+            headers=decoded_headers,
+            content=b"".join(parts),
+            request=response.request,
+        )
+
+
 def _post_with_retry(url: str, headers: dict[str, str], json: dict[str, object]) -> Any:
     """POST with retries on 429/5xx and transport errors (exponential backoff)."""
     import httpx
     from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+
+    from app.locking import remaining_seconds
 
     def _retryable(exc: BaseException) -> bool:
         if isinstance(exc, httpx.HTTPStatusError):
@@ -142,7 +271,8 @@ def _post_with_retry(url: str, headers: dict[str, str], json: dict[str, object])
         reraise=True,
     )
     def _do() -> Any:
-        resp = httpx.post(url, headers=headers, json=json, timeout=60.0)
+        resp = _bounded_post(url, headers=headers, json=json)
+        remaining_seconds()
         if resp.status_code >= 400:
             # Retryable statuses must keep bubbling as HTTPStatusError so the
             # retry policy can act on them; only terminal ones become ProviderError.
@@ -184,12 +314,16 @@ def _describe_http_error(resp: Any, url: str) -> str:
     return f"{status} from {url}\n  detail: {detail}\n  {hint}"
 
 
-def build_embedder(provider: str, model: str, dim: int) -> Embedder:
+def build_embedder(
+    provider: str, model: str, dim: int, ollama_url: str = "http://127.0.0.1:11434"
+) -> Embedder:
     match provider:
         case "hash":
             return HashEmbedder(dim=dim)
         case "mistral":
             return MistralEmbedder(model=model, dim=dim)
+        case "ollama":
+            return OllamaEmbedder(model, dim, ollama_url)
         case _:
             raise ValueError(f"unknown embedding provider: {provider}")
 
@@ -299,25 +433,34 @@ class FakeLLM:
 
         context_marker = "CONTEXT:"
         context = user.split(context_marker, 1)[1] if context_marker in user else ""
+        context = context.rsplit("\n\nQUESTION:", 1)[0]
         # collect the c1..cN keys the generator put in the prompt
         keys = re.findall(r"^\[(c\d+)\]", context, re.MULTILINE)
+        if "source_ids" in system:
+            answer = json.dumps({"found": bool(keys), "source_ids": keys[:1]})
+            return answer, len(system + user) // 4, len(answer) // 4
         if not keys:
             answer = '{"found": false, "answer": "", "citations": [], "confidence": 0.0}'
             return answer, len(system + user) // 4, len(answer) // 4
 
         # extractive stand-in: first prose sentence of the top chunk, citing it
-        first = context.split("[c1]", 1)[1]
+        first = re.split(
+            r"^\[c\d+\] doc:", context.split("[c1]", 1)[1], maxsplit=1, flags=re.MULTILINE
+        )[0]
         lines = [ln for ln in first.splitlines() if ln.strip()]
         # drop the "doc: ... | section: ..." header line the prompt builder adds
         if lines and lines[0].strip().startswith("doc: "):
             lines = lines[1:]
-        body = " ".join(" ".join(lines).split())[:300].replace('"', "'")
+        full_body = " ".join(" ".join(lines).split())
+        body = full_body[:300]
+        if len(full_body) > 300 and body[-1:].isalnum() and full_body[300].isalnum():
+            body = body.rsplit(" ", 1)[0]
         if not body:
             answer = '{"found": false, "answer": "", "citations": [], "confidence": 0.0}'
             return answer, len(system + user) // 4, len(answer) // 4
         payload = {
             "found": True,
-            "answer": body,
+            "answer": body + " [" + keys[0] + "]",
             "citations": [keys[0]],
             "confidence": 0.5,
         }
@@ -374,6 +517,51 @@ class MistralLLM:
         return content, int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
 
 
+class OllamaLLM:
+    """Local Qwen (or another chat model) with non-streaming JSON responses."""
+
+    def __init__(
+        self, model: str, url: str = "http://127.0.0.1:11434", context_budget: int = 12000
+    ) -> None:
+        self.model, self.url, self.context_budget = model, url, context_budget
+
+    def complete(self, *, system: str, user: str, max_tokens: int) -> tuple[str, int, int]:
+        data = _ollama_post(
+            self.url,
+            "/api/chat",
+            {
+                "model": self.model,
+                "stream": False,
+                "format": "json",
+                "think": False,
+                "keep_alive": "5m",
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                "options": {
+                    "temperature": 0,
+                    "num_predict": max_tokens,
+                    "num_ctx": self.context_budget + max_tokens,
+                },
+            },
+        )
+        message = data.get("message")
+        if (
+            data.get("done") is not True
+            or not isinstance(message, dict)
+            or not isinstance(message.get("content"), str)
+        ):
+            raise ProviderError("Ollama returned an incomplete chat response")
+        if data.get("done_reason") == "length":
+            raise ProviderError("Ollama exhausted its output budget; raise RAG_LLM_MAX_TOKENS.")
+        return (
+            message["content"].strip(),
+            int(data.get("prompt_eval_count", 0)),
+            int(data.get("eval_count", 0)),
+        )
+
+
 def _message_text(content: Any) -> str:
     """Chat message content as text.
 
@@ -392,11 +580,18 @@ def _message_text(content: Any) -> str:
     )
 
 
-def build_llm(provider: str, model: str) -> LLMClient:
+def build_llm(
+    provider: str,
+    model: str,
+    ollama_url: str = "http://127.0.0.1:11434",
+    context_budget: int = 12000,
+) -> LLMClient:
     match provider:
         case "fake":
             return FakeLLM()
         case "mistral":
             return MistralLLM(model=model)
+        case "ollama":
+            return OllamaLLM(model, ollama_url, context_budget)
         case _:
             raise ValueError(f"unknown llm provider: {provider}")

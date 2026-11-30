@@ -54,8 +54,12 @@ Add `unique` and `not_null` to a column in the YAML file.
 @pytest.fixture()
 def settings(tmp_path: Path, corpus: Path) -> Settings:
     return Settings(
+        _env_file=None,
+        api_key="test-query-key-with-enough-characters",
+        admin_api_key="test-admin-key-with-enough-characters",
         corpus_dir=corpus,
         index_dir=tmp_path / "index",
+        eval_report_dir=tmp_path / "reports",
         embedding_provider="hash",
         embedding_dim=64,
         llm_provider="fake",

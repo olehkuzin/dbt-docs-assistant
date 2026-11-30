@@ -33,6 +33,14 @@ class DocRecord:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DocRecord:
+        if (
+            not isinstance(data.get("doc_id"), str)
+            or not isinstance(data.get("content_hash"), str)
+            or not isinstance(data.get("rel_path"), str)
+            or type(data.get("chunk_count")) is not int
+            or data["chunk_count"] < 0
+        ):
+            raise ValueError("invalid document record")
         return cls(
             doc_id=data["doc_id"],
             rel_path=data.get("rel_path", ""),
@@ -44,28 +52,28 @@ class DocRecord:
 
 @dataclass
 class Manifest:
-    """Persisted map of doc_id -> last indexed version."""
+    """Document records persisted only as part of the store archive transaction."""
 
     path: Path
     docs: dict[str, DocRecord] = field(default_factory=dict)
 
     def load(self) -> None:
+        archive = self.path.parent / "index.npz"
+        if archive.exists():
+            import numpy as np
+
+            with np.load(archive, allow_pickle=False) as data:
+                raw = json.loads(data["state"].tobytes())["manifest"]
+            self.docs = {r["doc_id"]: DocRecord.from_dict(r) for r in raw["docs"]}
+            return
         if not self.path.exists():
+            self.docs = {}
             return
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
         self.docs = {item["doc_id"]: DocRecord.from_dict(item) for item in raw.get("docs", [])}
-
-    def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "docs": [r.to_dict() for r in sorted(self.docs.values(), key=lambda r: r.doc_id)]
-        }
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
-        tmp.replace(self.path)  # atomic swap: no torn manifest on crash
 
     def hashes(self) -> dict[str, str]:
         return {doc_id: rec.content_hash for doc_id, rec in self.docs.items()}

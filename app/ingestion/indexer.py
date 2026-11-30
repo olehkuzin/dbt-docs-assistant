@@ -1,8 +1,8 @@
 """Incremental ingestion pipeline: discover -> parse -> chunk -> QC -> embed -> upsert.
 
-Incremental by content hash: a document is re-processed only when its cleaned
-text changes. Changed docs have their old chunks replaced so deleted sections do
-not linger in the index.
+Incremental by document hash and pipeline fingerprint: source metadata and
+configuration changes also invalidate cached chunks. Changed documents replace
+their old chunks so deleted sections do not linger in the index.
 
 A run is all-or-nothing: every changed document is parsed, chunked, checked and
 embedded first, and only then are the changes applied to the store in one
@@ -22,12 +22,13 @@ import numpy as np
 
 from app.config import Settings
 from app.ingestion.chunker import chunk_document
-from app.ingestion.manifest import Manifest
+from app.ingestion.manifest import DocRecord, Manifest
 from app.ingestion.parser import discover_docs, parse_file
 from app.ingestion.quality import QualityReport, check_chunks
-from app.models import Chunk
+from app.locking import process_lock, remaining_seconds
+from app.models import Chunk, embedding_text
 from app.providers import Embedder
-from app.retrieval.store import VectorStore
+from app.retrieval.store import LocalVectorStore, QdrantVectorStore, VectorStore
 
 EMBED_BATCH = 64
 
@@ -81,12 +82,57 @@ class Ingestor:
         self.manifest = Manifest(settings.index_dir / "manifest.json")
 
     def run(self, force: bool = False, limit: int | None = None) -> IngestStats:
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be positive")
+        lock = self.settings.index_dir.with_name(self.settings.index_dir.name + ".lock")
+        corpus_lock = self.corpus_dir.with_name(self.corpus_dir.name + ".lock")
+        with process_lock(lock), process_lock(corpus_lock):
+            if not isinstance(self.store, LocalVectorStore):
+                raise TypeError("ingestion requires a transactional store")
+            self.store.load(writer_locked=True)
+            original = self.store
+            staged = original.snapshot()
+            self.store = staged
+            previous_manifest = self.manifest
+            self.manifest = Manifest(previous_manifest.path)
+            try:
+                self.manifest.docs = {
+                    r["doc_id"]: DocRecord.from_dict(r) for r in staged.manifest_data["docs"]
+                }
+                if isinstance(staged, QdrantVectorStore) and staged.generation:
+                    import httpx
+
+                    try:
+                        force = force or staged.remote_count() != staged.count()
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code != 404:
+                            raise
+                        force = True
+                stats = self._run(
+                    force=force or staged.fingerprint != self.settings.ingestion_fingerprint(),
+                    limit=limit,
+                )
+                original._snap = staged._snap
+                original.manifest_data = staged.manifest_data
+                original.fingerprint = staged.fingerprint
+                original.generation = staged.generation
+                original._disk_stamp = None
+                return stats
+            except Exception:
+                self.manifest = previous_manifest
+                raise
+            finally:
+                self.store = original
+
+    def _run(self, force: bool = False, limit: int | None = None) -> IngestStats:
         started = time.perf_counter()
         stats = IngestStats()
         report = QualityReport()
-        self.manifest.load()  # re-read from disk so concurrent edits converge
-
+        if not self.corpus_dir.is_dir():
+            raise OSError("corpus directory is unavailable; refusing to prune")
         files = discover_docs(self.corpus_dir)
+        if not files and self.manifest.docs:
+            raise OSError("corpus has no documents; refusing to prune the entire index")
         if limit is not None:
             files = files[:limit]
         stats.docs_seen = len(files)
@@ -101,12 +147,16 @@ class Ingestor:
         staged_vectors: list[np.ndarray] = []
         records: list[dict[str, Any]] = []
         for path in files:
+            remaining_seconds()
+            if path.stat().st_size > self.settings.max_document_bytes:
+                raise ValueError(f"document exceeds size limit: {path.name}")
             try:
                 doc = parse_file(path, self.corpus_dir)
             except OSError as exc:
                 stats.docs_failed += 1
                 stats.errors.append(f"unreadable {path.relative_to(self.corpus_dir)}: {exc}")
-                continue
+                # An incomplete read must never authorize pruning or a partial commit.
+                raise OSError("corpus read failed; ingestion left unchanged") from exc
             if doc is None:
                 # valid file with no indexable body: expected, not a failure
                 stats.docs_empty += 1
@@ -142,6 +192,9 @@ class Ingestor:
                 }
             )
 
+        if self.manifest.docs and not seen_doc_ids and limit is None:
+            raise OSError("no indexable documents; refusing to prune the entire index")
+
         # prune documents whose files disappeared from the corpus
         removed = sorted(set(self.manifest.docs) - seen_doc_ids) if limit is None else []
         stats.docs_removed = len(removed)
@@ -162,18 +215,25 @@ class Ingestor:
         for doc_id in removed:
             self.manifest.forget(doc_id)
 
-        # store before manifest: a crash in between re-processes docs (harmless)
-        # instead of recording docs as indexed that the store never received
-        if hasattr(self.store, "save"):
+        if not isinstance(self.store, LocalVectorStore):
+            raise TypeError("transactional store required")
+        if replace_ids or removed or not self.store.generation:
+            self.store.manifest_data = {"docs": [r.to_dict() for r in self.manifest.docs.values()]}
+            # A limited run cannot claim a complete migration to a new pipeline.
+            self.store.fingerprint = (
+                self.settings.ingestion_fingerprint() if limit is None else self.store.fingerprint
+            )
+            remaining_seconds()
             self.store.save()
-        self.manifest.save()
         stats.quality = report
         stats.latency_ms = (time.perf_counter() - started) * 1000
         return stats
 
     def _embed(self, chunks: list[Chunk]) -> np.ndarray:
         batches = [
-            self.embedder.embed_documents([c.text for c in chunks[start : start + EMBED_BATCH]])
+            self.embedder.embed_documents(
+                [embedding_text(c) for c in chunks[start : start + EMBED_BATCH]]
+            )
             for start in range(0, len(chunks), EMBED_BATCH)
         ]
         return np.vstack(batches)
