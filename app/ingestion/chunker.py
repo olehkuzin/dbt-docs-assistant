@@ -237,6 +237,7 @@ def chunk_document(doc: ParsedDocument, settings: Settings) -> list[Chunk]:
                         "has_code": "```" in window_text,
                         "doc_description": doc.metadata.get("description", ""),
                         "doc_content_hash": doc.content_hash,
+                        "parent_page_snippets": doc.metadata.get("included_snippets", []),
                     },
                 )
             )

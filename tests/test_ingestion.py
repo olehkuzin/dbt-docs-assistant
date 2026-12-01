@@ -309,3 +309,39 @@ def test_provider_failure_mid_ingest_leaves_store_and_manifest_untouched(
 
     assert sorted(c.chunk_id for c in service.store.all_chunks()) == before_ids
     assert archive.read_bytes() == before
+
+
+def test_imported_snippet_reaches_generation(tmp_path) -> None:
+    from app.generation.generator import build_prompt
+    from app.ingestion.parser import discover_docs, parse_file
+    from app.models import ScoredChunk
+
+    root = tmp_path / "corpus"
+    snippets = root / ".snippets"
+    snippets.mkdir(parents=True)
+    source = snippets / "_predicate.md"
+    source.write_text("Only the predicate sapphire limits the scan.")
+    page = root / "models.md"
+    page.write_text(
+        "import Predicate from '/snippets/_predicate.md';\n\n# Models\n\n"
+        "<Predicate />\n\n`<Predicate />`"
+    )
+    assert discover_docs(root) == [page]
+    doc = parse_file(page, root)
+    assert doc and "`<Predicate />`" in doc.text
+    chunks = chunk_document(doc, Settings())
+    _, prompt, _ = build_prompt(
+        "Which predicate limits the scan?", [ScoredChunk(c, 1) for c in chunks], "grounded"
+    )
+    assert "Only the predicate sapphire limits the scan." in prompt
+    assert chunks[0].metadata["parent_page_snippets"] == ["_predicate.md"]
+    source.write_text("Only the predicate ruby limits the scan.")
+    changed = parse_file(page, root)
+    assert changed and changed.content_hash != doc.content_hash
+
+
+def test_unresolved_snippet_only_page_is_counted(settings) -> None:
+    (settings.corpus_dir / "snippet-only.md").write_text(
+        "import Missing from '/snippets/_missing.md';\n\n<Missing />"
+    )
+    assert Service(settings).ingest().summary()["unresolved_snippets"] == 1

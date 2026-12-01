@@ -12,7 +12,7 @@ from pathlib import Path
 from app.locking import process_lock
 
 
-def publish(source: Path, destination: Path, revision: str) -> None:
+def publish(source: Path, destination: Path, revision: str, snippets: Path | None = None) -> None:
     if not source.is_dir() or not any(source.rglob("*.md")):
         raise ValueError("downloaded corpus is empty")
     destination = destination.resolve()
@@ -21,6 +21,8 @@ def publish(source: Path, destination: Path, revision: str) -> None:
     backup = destination.with_name(f".{destination.name}-old-{uuid.uuid4().hex}")
     try:
         shutil.copytree(source, staging, dirs_exist_ok=True)
+        if snippets is not None:
+            shutil.copytree(snippets, staging / ".snippets", symlinks=True)
         (staging / ".source.json").write_text(json.dumps({"revision": revision}))
         with process_lock(destination.with_name(destination.name + ".lock")):
             if destination.exists():
@@ -39,4 +41,9 @@ def publish(source: Path, destination: Path, revision: str) -> None:
 
 
 if __name__ == "__main__":
-    publish(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
+    publish(
+        Path(sys.argv[1]),
+        Path(sys.argv[2]),
+        sys.argv[3],
+        Path(sys.argv[4]) if len(sys.argv) > 4 else None,
+    )

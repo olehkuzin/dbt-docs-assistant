@@ -40,6 +40,7 @@ class IngestStats:
     docs_skipped: int = 0
     docs_empty: int = 0
     docs_failed: int = 0
+    unresolved_snippets: int = 0
     docs_removed: int = 0
     chunks_created: int = 0
     chunks_dropped: int = 0
@@ -56,6 +57,7 @@ class IngestStats:
             "docs_skipped": self.docs_skipped,
             "docs_empty": self.docs_empty,
             "docs_failed": self.docs_failed,
+            "unresolved_snippets": self.unresolved_snippets,
             "docs_removed": self.docs_removed,
             "chunks_created": self.chunks_created,
             "chunks_dropped": self.chunks_dropped,
@@ -151,7 +153,9 @@ class Ingestor:
             if path.stat().st_size > self.settings.max_document_bytes:
                 raise ValueError(f"document exceeds size limit: {path.name}")
             try:
-                doc = parse_file(path, self.corpus_dir)
+                unresolved: list[str] = []
+                doc = parse_file(path, self.corpus_dir, unresolved=unresolved)
+                stats.unresolved_snippets += len(unresolved)
             except OSError as exc:
                 stats.docs_failed += 1
                 stats.errors.append(f"unreadable {path.relative_to(self.corpus_dir)}: {exc}")

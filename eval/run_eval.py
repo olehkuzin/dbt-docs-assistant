@@ -380,7 +380,11 @@ def corpus_digest(corpus: Path) -> str:
     digest = hashlib.sha256()
     from app.ingestion.parser import discover_docs
 
-    for path in discover_docs(corpus):
+    paths = discover_docs(corpus)
+    snippets = corpus / ".snippets"
+    if snippets.is_dir():
+        paths.extend(discover_docs(snippets))
+    for path in paths:
         digest.update(path.relative_to(corpus).as_posix().encode())
         digest.update(b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
