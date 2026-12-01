@@ -59,8 +59,7 @@ corpus has thousands of chunks), and so do `make eval-openrouter` and `make ask`
   single assignment. `test_concurrent_reads_during_writes_never_fail` guards this.
 - **Ingestion is all-or-nothing.** Embed everything first, then stage
   `store.replace_docs(...)` and publish vectors and manifest together in one archive.
-- **An incompatible index is quarantined, never fatal at load time** (otherwise the
-  repairing `ingest` can't run).
+- **Readers report incompatible indexes through readiness. Only the ingest writer quarantines them.**
 - **JSON parsing is literal-first** (`_extract_json_object`). Answers can contain code
   fences, so never strip fences before trying the reply as JSON.
 - **Grounded mode supports cited synthesis and translation.** Validate source IDs
