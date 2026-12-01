@@ -38,3 +38,8 @@ web/dist/
 web/*.tsbuildinfo
 app/web_dist/
 data/eval_workbench/
+
+# Passage comparison indexes and unreviewed run artifacts
+data/comparison/
+eval/reports/comparison*.json
+eval/reports/comparison*.md

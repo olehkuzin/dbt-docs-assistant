@@ -83,6 +83,7 @@ class GenerationResult:
     usage_output_tokens: int = 0
     parse_error: str | None = None
     no_context: bool = False
+    packed_ids: tuple[str, ...] = ()
 
     @property
     def status(
@@ -449,6 +450,7 @@ class Generator:
                             for key in ids
                         ],
                     )
+        result.packed_ids = tuple(c.chunk_id for c in selected)
         result.usage_input_tokens = in_tok
         result.usage_output_tokens = out_tok
         return result
