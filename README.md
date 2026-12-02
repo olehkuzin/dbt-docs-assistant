@@ -20,7 +20,8 @@ citation validation and requires explicit API opt-in.
 | `eval/` | Evaluation runner, labeled datasets, and small offline smoke corpus |
 | `scripts/` | Local launcher, ingestion CLI, corpus publication, and Qdrant checks |
 | `design/docs-assistant.html` | Current four-page visual reference |
-| `docs/` | Deployment migration guides |
+| `docs/` | Development workflow, provider migration, and published evaluation reports |
+| `dbt-rag-plan/` | Modernization milestones and acceptance criteria |
 | `data/` | Local corpus, indexes, and runtime state (generated, gitignored) |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains the design and invariants;
@@ -28,9 +29,10 @@ citation validation and requires explicit API opt-in.
 are locked in `uv.lock`; frontend dependencies are locked in `web/package-lock.json`.
 `make clean` removes caches and build outputs while preserving local data and indexes.
 
-Start each independent change on a fresh branch from current `main`. Use one
-branch per change and one PR per branch; never reuse a merged or closed PR branch.
-See [CLAUDE.md](CLAUDE.md#branch-and-pull-request-workflow) for the full workflow.
+For development, start with [AGENTS.md](AGENTS.md) from this repository root.
+The [development workflow](docs/development.md) covers verification and the
+corrected-corpus baseline. Use the [modernization plan](dbt-rag-plan/README.md)
+when working on a roadmap milestone.
 
 ## Start locally
 
@@ -431,14 +433,14 @@ Dataset SHA-256: `e672c3035dde09487e515ca48bec9d312d77b05514054f7284a4e9b0651655
 
 These use hash embeddings and an extractive fake LLM. Generation scores measure
 retrieval and extraction, not hosted-model reasoning. The fake LLM answers whenever
-context exists, so its unanswerable abstention rate remains zero. Real-model
-abstention and near-miss questions require a separate paid evaluation.
+context exists, so its unanswerable abstention rate remains zero. Evaluate
+real-model abstention and near misses with the local Ollama comparison below.
 
 ### Passage-level comparison
 
 The [reviewed eight-question offline report](docs/heldout-offline.md) shows candidate, ranked, packed and cited evidence for each question alongside the final judgment. The full-corpus control used hash embeddings and the extractive stub. The original 19 questions and the smoke set also carry passage labels.
 
-Run the local comparison with Ollama serving the same models as `make run-local`. The default command uses Qwen3.6 chat, Qwen3 embeddings and the grounded prompt. The four arms share an evaluation index and generation policy. A separate gold-context call for every answerable question isolates generator failures. Index creation can take time on a cold machine.
+Run the local comparison with Ollama serving the same models as `make run-local`. The default command uses Qwen3.6 chat, Qwen3 embeddings and the grounded prompt. The four arms share an evaluation index and generation policy. A separate gold-context call for every answerable question isolates generator failures. Index creation can take time on a cold machine. See the [baseline runbook](docs/development.md#rerun-the-corrected-corpus-baseline) for a pinned corpus and isolated index.
 
 ```bash
 .venv/bin/python -m eval.compare

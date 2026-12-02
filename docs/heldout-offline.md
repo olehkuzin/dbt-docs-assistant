@@ -1,5 +1,7 @@
 # Held-out comparison
 
+This report records the historical deterministic control. See the [baseline runbook](development.md#rerun-the-corrected-corpus-baseline) for a live comparison on pinned docs.
+
 Chat `fake/extractive-stub`. Embeddings `hash/hash`. Prompt `grounded`. Serving arm `hybrid`.
 
 Upstream revision `unrecorded`. Corpus SHA-256 `18f64daee34aafc68d434d3a6d3df106ff631f5c896883278c30bfcb9eca98ae`. Dataset SHA-256 `68d3526b161582cdf9aed318bbfc895faab41666f2fae76a6e5963f12592b2ff`.
