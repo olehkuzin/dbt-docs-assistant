@@ -19,6 +19,7 @@ Work from this Git repository's root. The dbt RAG app is a Python 3.12 FastAPI s
 - Start independent changes on a fresh branch from current `origin/main`. Fetch when reachable. Keep one branch per change and one PR per branch. Continue fixes to an open PR on its branch. Preserve history on shared branches.
 - For a multi-step task, agree on the goal, constraints and acceptance checks before broad edits. Reuse the repository's entry points and tests. Split mechanical refactors from behavior changes so each can be reviewed and reverted independently.
 - Keep Python changes typed and Ruff-formatted. Keep React components, page logic, and API access separate. Update the appropriate lockfile when dependencies change.
+- Commit every important change after the relevant checks pass and push the working branch to its Git remote before handoff, unless the user explicitly directs otherwise. Stage only files in scope, verify that the remote branch points to the commit, and report the commit and branch or any blocker.
 - Review your diff before handing it back. Report what changed, the commands actually run, their results, and any remaining blockers. For behavioral changes, explain what callers will observe and include focused regression coverage. Include screenshots for visual changes.
 
 ## Checks from the repository root

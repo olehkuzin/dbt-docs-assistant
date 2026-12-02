@@ -1,28 +1,106 @@
-# Decision register
+# Modernization decision register
 
-| ID | Status | Current / reported | Target | Reason / gate |
-|---|---|---|---|---|
-| D01 | MUST audit | Existing modular `app/` package | Verify contracts and refactor only where the next change needs it | Preserve CLI/API and outputs |
-| D02 | MUST | Mutable model tag `latest` | Record immutable model digest/revision, quantization and runtime | Reproducibility; do not silently upgrade |
-| D03 | MUST | 8 questions | Regression suite + labeled development/validation/held-out benchmark | Diagnose errors and prevent leakage |
-| D04 | MUST | Ingestion omitted a critical snippet; fix merged | Validate source-to-index coverage, parse structure, resolve includes as needed | Prevent missing evidence |
-| D05 | CONDITIONAL | Existing chunking (inspect) | Contextual enrichment, parent-child expansion | Adopt independently only if validation improves |
-| D06 | KEEP | BM25 | Existing BM25 baseline | Exact technical identifiers |
-| D07 | KEEP | Qwen3-Embedding-0.6B | Existing dense baseline | Strong observed quality; no automatic upgrade |
-| D08 | KEEP | Hybrid + RRF, up to 20 per retriever | Same default baseline | Robust exact/semantic combination |
-| D09 | MUST | Lexical reranking variant | Experimental baseline only, not production default | 3/6 supported vs hybrid 5/6 in old run |
-| D10 | CONDITIONAL | Lexical reranker is an evaluation arm | Try a local cross-encoder if validation repeatedly loses valid evidence between candidate retrieval and the prompt | Compare with incumbent on the same candidate pool |
-| D11 | CONDITIONAL | 20 candidates each | Tune 20/40 and rerank depth | Recall/latency trade-off |
-| D12 | MUST measure | Up to five passages within a UTF-8 byte budget | Measure dropped and duplicate evidence, then test model-aware token accounting with the current packer as control | Preserve code and support; adaptive K conditional |
-| D13 | KEEP | Ollama qwen3.6:latest | Same resolved generator baseline | Isolate retrieval improvements |
-| D14 | MUST | Grounded generator | Typed answers, verified citation IDs and evidence spans, explicit abstention | Prevent unsupported facts |
-| D15 | MUST assess | Manual claim review in eval | Add scope and claim-support fixtures. Trial a runtime verifier for recurring errors | Measure correctness, false abstention, and cost |
-| D16 | CONDITIONAL | Single retrieval pass | Bounded corrective retrieval / query rewriting | Only when recoverable retrieval failures justify cost |
-| D17 | CONDITIONAL | Equal RRF weights | Weighted RRF or query routing | Only if stable category-specific gains |
-| D18 | CONDITIONAL | Existing storage | Qdrant/other DB only for demonstrated scale/filter/concurrency need | Avoid infrastructure migration by default |
-| D19 | DEFER | Docs-only | Private artifacts, lineage, tool execution | Separate product scope and authorization |
-| D20 | DEFER | No fine-tuning reported | Fine-tuning, ColBERT/SPLADE, multi-agent orchestration | Complexity before proven need |
-| D21 | MUST | End-to-end timing | Stage traces, errors, model calls, tokens | Identify bottlenecks |
-| D22 | KEEP | Existing UI/runtime | Preserve interface; no frontend rewrite | Not a quality bottleneck shown by report |
+This register governs priorities. The [target structure](02a-target-structure.md) governs module ownership. Evidence and execution details live in the linked milestones. The checkout baseline is `e8a8f91`. The words “current” and “target” refer to implemented behavior and proposed work, respectively.
 
-Unknown current implementation details must be verified before editing. Model names are candidates, not verified compatibility with the user's runtime/hardware. Do not claim SOTA without comparable independent results.
+| Status | Meaning |
+|---|---|
+| KEEP | Preserve the existing implementation or capability. |
+| VERIFY | Confirm existing behavior and adequacy through inspection or tests. |
+| MUST | Deliver a required capability or close it with evidence that the full gate already holds. |
+| MUST-EXPERIMENT | Implement a candidate, evaluate it, and record its disposition. Production adoption has its own gate. |
+| CONDITIONAL | Start only after the recorded trigger is demonstrated and the decision is authorized. |
+| DEFER | Exclude from this modernization. Reopening requires a separate scope decision. |
+
+## Decision matrix
+
+| ID | Component | Current state | Target action | Status | Reason | Milestone | Promotion or acceptance gate |
+|---|---|---|---|---|---|---|---|
+| D01 | Baseline audit | Historical offline and two reviewed live comparisons exist | Reuse the eight cases, audit and repeat the corrected-corpus control when available | VERIFY | Anchor downstream changes to observed behavior | M0 | Archive four arms, gold controls, identities, outcomes and explicit blockers |
+| D02 | Reproducibility | Corpus and dataset hashes, settings and a local run manifest exist. Live comparison reads some environment settings. Index identity uses model tags | Extend existing eval capture with effective settings and resolved model/index identities. Verify baseline identity before comparable trials | MUST | Tags and incidental configuration can change results | M2 | Offline manifest fixture, recorded live provenance or explicit unresolved identity, drift rejected for claimed reproductions |
+| D03 | Benchmark | Eight passage cases, 19 original questions, two CI smoke cases. A flat path/quote list and manual boolean review | Extend the existing harness and add ~100 independently reviewed cases with explicit answerability, claim rubrics, alternative evidence sets and grouped splits | MUST | Diagnose loss and prevent leakage | M2 | Schema and legacy report parity, all labels resolve or are explicitly unanswerable, split and review audits pass |
+| D04 | Corpus coverage and provenance | Pinned includes, cleaned offsets, manifest and chunk quality checks exist. Six unresolved references were observed. No required-span release gate | Add actionable diagnostics and a coverage gate before promoting a candidate corpus/index. Fix reproducible supported include cases | MUST | Material evidence must survive ingestion | M3 | Every required span resolves and is indexed. All six observed references classified. Failing audit leaves the active release intact |
+| D05 | Structure-aware parsing and enrichment | MDX cleanup, code preservation, section paths, stable IDs, title/heading enrichment and exact dedup exist | Keep parser, chunker, evidence text and indexing representation as controls | KEEP | Existing behavior is exercised on dbt content | M3 | Fence, offsets, enrichment and quality regressions pass |
+| D06 | BM25 | In-memory BM25 with technical tokenization and pre-cutoff filters | Keep BM25 engine and independent arm | KEEP | Useful exact-match control | M4 | BM25-only skips embeddings and preserves ranked/filter behavior |
+| D07 | Dense | Normalized embeddings and store search, with a Qwen3 0.6B local baseline | Keep Dense as a fixed arm and eligible alternative under D64 | KEEP | Near-parity in earlier live results | M4 | Preserve dimensions, scoring, document restrictions and separate indexes |
+| D08 | Hybrid and RRF | Equal-weight RRF. Application default uses Hybrid with 20 candidates per branch and final five | Keep default and equal-weight fusion as incumbent | KEEP | Comparable established behavior | M4 | Preserve order, scores and defaults until an accredited change |
+| D09 | Lexical reranking | Existing configurable lexical scoring. Settings default is disabled | Keep the opt-in arm and preserve legacy settings | KEEP | Needed for comparison and existing operator choices | M4 | Lexical arm and config parity. Any default change uses D64 |
+| D10 | Neural reranker trial | `Reranker` protocol exists. Only lexical scorer is wired | Add an opt-in experimental adapter. Compare neural, Hybrid and lexical on shared pools | MUST-EXPERIMENT | Test whether task-aware scoring improves which passages reach the prompt | M4 | Contract and failure tests plus paired trial, costs and recorded disposition |
+| D11 | Retrieval diagnosis | Candidate union, final list and packed IDs exist. Branch positions and rerank-input cutoffs are incompletely attributed | Verify identifiers, filters and ties. Localize losses using D21 records and existing controls | VERIFY | Avoid optimizing the wrong stage | M4 | Annotated failure attribution, focused tests and explicit adequacy findings |
+| D12 | Evidence selection boundary | Generator owns greedy byte packing, aliases and provider calls | Move evidence selection into one pure module, preserve default prompt bytes, then close demonstrated budget gaps separately | MUST | Context can be tested independently and mapped to citations | M5 | Exact parity before changes, explicit budget and evidence mapping, bounded invalid and over-budget paths |
+| D13 | Provider integrations and generator baseline | Ollama and OpenRouter chat/embeddings, local hash/fake tests, bounded transport | Keep both integrations, model identities through D02 and existing transport rules | KEEP | Support local and hosted deployments and comparable controls | M0–M6 | Mocked contract tests and no inference at startup/readiness |
+| D14 | Structured answers, citations and status | Typed JSON in grounded/strict modes, literal-first parsing, bounded repairs, explicit outcomes | Retain format, traceability, strict verbatim contract and public result behavior | KEEP | Existing consumers depend on these guarantees | M5 | Contract fixtures for translation, aliases, repair, abstention and failure |
+| D15 | Semantic verification trial | Citation validation and strict excerpt matching exist. Runtime claim entailment and scope checking are absent | Implement an independently testable verifier experiment and review against claim annotations | MUST-EXPERIMENT | Traceability alone leaves unsupported, contradicted or out-of-scope claims | M5 | Shadow and policy trials, targeted regression fixtures, paired answer-quality and resource report |
+| D16 | Release | Locked install and CI exist. No modernization release gate exists | Freeze and integrate selected pipeline, evaluate once on the final split, document prior-index recovery and release disposition | MUST | Protect serving quality and operations | M6 | Frozen release record, checks and rollback drill, explicit ship or hold |
+| D17 | Architecture specification | The modular `app/` package and M1 interface inventory exist | Document target tree, contracts, dependency rules, migration paths and ownership | MUST | Establish actionable boundaries before implementation | M1 | Inventory and target map cover every affected responsibility. Code changes unnecessary for M1 closure |
+| D18 | Storage, locking and publication | Local and Qdrant stores, staged publication, immutable readers, and process locks exist | Preserve storage adapters, writer ownership, atomic generations and request consistency | KEEP | Maintains serving availability and data integrity | M1–M6 | Transaction, readiness, concurrency and Qdrant contract checks |
+| D19 | Security and docs-only scope | Query/admin auth, limits, data-only source text and redacted traces | Preserve access controls, privacy defaults and failure boundaries | KEEP | Protect existing product and operational guarantees | M1–M6 | Auth, limits, injection, redaction and private-data regressions |
+| D20 | Delivery and workbench | React, both API mounts, CLI, uv/npm locks, wheel, Docker and CI already exist | Retain current entry points, UI, delivery and deterministic CI | KEEP | Existing workflows and compatibility | M1–M6 | Contract tests, packaging and production asset checks |
+| D21 | Diagnostics and cost | Coarse serving timings and usage, stage counts and passage comparison IDs exist. Finer timing, call attribution and experiment resource data are incomplete | Extend existing retrieval/eval/tracing records with bounded diagnostics for actual stages and calls | MUST | Measure quality changes and their cost | M2, M4–M6 | Stage timing/order, errors, fallbacks and known usage attributed. Unavailable metrics remain explicit |
+| D22 | Existing contract adequacy | Deterministic fixtures cover many integration edges. Live hosted and remote operation need separate evidence | Verify relevant contracts before modifications and report unsupported or environment-blocked cases | VERIFY | Prevent regressions and unsupported claims | M1, M6 | Current-contract inventory and actual check results |
+| D23 | Additional structural extraction | Related algorithms and adapters coexist in existing modules | Extract only the responsibility shown to block maintainability, testing or performance | CONDITIONAL | Avoid moving modules solely for symmetry | M1 or owning milestone | Concrete trigger, migration decision and deterministic parity before behavior changes |
+| D24 | Semantic enforcement | No production verifier | Enable a validated verifier and bounded policy only after the experiment passes | CONDITIONAL | Guard against false abstention and excessive cost | M5–M6 | D15 meets the claim, answer and latency gates on validation and release checks |
+| D25 | Neural default | Current default is Hybrid with no reranking | Allow neural reranking in a release configuration after demonstrated benefit | CONDITIONAL | Experimental code can be retained without changing the default | M4–M6 | D10 passes module gates versus Hybrid and lexical, then D16 release checks |
+| D26 | Tokenizer-aware budgeting | Input uses UTF-8 bytes under a token-named setting | Add pinned tokenizer accounting for a measured provider/model gap | CONDITIONAL | Recover usable budget or prevent measured overflow | M5 | Correct template accounting, unchanged citation mapping, resource gate |
+| D27 | Parent-child expansion | Flat chunks and heading metadata | Expand source-linked windows within fixed budget when neighboring evidence is necessary | CONDITIONAL | Repair proven loss across chunk boundaries | Optional | Better packed complete-set coverage within the budget |
+| D28 | Alternative chunking | Structure-aware default and fixed control already exist | Compare a specific variant only for repeated boundary loss | CONDITIONAL | Avoid destabilizing code blocks and offsets | Optional | Valid source spans and paired end-to-end benefit |
+| D29 | Additional contextual enrichment | Titles and full heading paths already enrich embedding and reranking input | Add missing source-derived fields only after ranking errors show a need | CONDITIONAL | Disambiguate versions or scopes | Optional | Measured retrieval benefit and source-only citations |
+| D30 | Semantic deduplication | Exact duplicate filtering exists | Evaluate near-duplicate removal with version and scope protection | CONDITIONAL | Avoid repeated evidence consuming context | Optional | Less redundant evidence with complete-set and scope non-regression |
+| D31 | Query classification | No explicit query classifier | Test labels only for a persistent diagnosable error slice | CONDITIONAL | Establish whether classification can inform useful routing | Optional | Held-out-group precision and coverage enough for downstream utility |
+| D32 | Adaptive routing | Fixed retrieval flags | Test routing between existing arms | CONDITIONAL | Exploit stable category-specific gains | Optional | Beats fixed routing with classifier errors included |
+| D33 | Weighted RRF | Equal-weight fusion | Compare limited fixed weight settings | CONDITIONAL | One signal may consistently help a defined slice | Optional | Evidence gains without slice regressions |
+| D34 | Multi-query | One retrieval query per call | Compare one additional bounded paraphrase | CONDITIONAL | Recover evidence missed by surface wording | Optional | Recall and final answer benefit after extra calls are counted |
+| D35 | Query decomposition | One retrieval query per call | Split recurring separable multi-evidence questions into capped subqueries | CONDITIONAL | Retrieve each required fact | Optional | Complete evidence sets and correct synthesis improve |
+| D36 | HyDE | Direct query embedding | Try one generated hypothetical text as a retrieval signal | CONDITIONAL | Test semantic vocabulary mismatch after simpler controls | Optional | Gains survive drift and cost review. Hypothetical text stays outside evidence |
+| D37 | Corrective retrieval | Single retrieval pass | Try a bounded retry for recoverable evidence deficits | CONDITIONAL | Recover known misses | Optional | Better completeness with error, cost and false-abstention guardrails |
+| D38 | Dynamic retrieval depth | Fixed per-branch and final caps | Compare bounded adaptive depth, including dynamic Top-K | CONDITIONAL | Cover deeper evidence while limiting average work | Optional | Better evidence retention or lower cost at comparable quality |
+| D39 | MMR | Ranked greedy context | Compare diversity-aware selection at fixed budget | CONDITIONAL | Reduce redundant context in measured cases | Optional | More complete evidence without losing exact matches |
+| D40 | Larger embeddings | Qwen3 0.6B local control | Reindex a candidate size in isolation after demonstrated dense recall limits | CONDITIONAL | Test gains against index, memory and latency costs | Optional | Domain recall and end-to-end promotion gates |
+| D41 | Alternative embedding family | Current local and hosted selections | Compare one licensed pinned domain-fit family under isolated index identity | CONDITIONAL | Test a documented domain/language gap | Optional | Domain gains verified on available hardware |
+| D42 | ColBERT or late interaction | No backend | Exclude late-interaction indexes | DEFER | Add serving and storage overhead before first-line gaps are measured | Optional | Reopen only under separate research scope |
+| D43 | SPLADE or learned sparse | BM25 is the sparse signal | Exclude learned sparse retrievers | DEFER | Requires separate runtime/index validation | Optional | Separate research scope |
+| D44 | Domain embedding fine-tuning | Off-the-shelf models | Exclude training | DEFER | Insufficient reviewed training and leakage controls for this scope | Optional | Separate research scope |
+| D45 | Reranker fine-tuning | No trained local reranker | Exclude training | DEFER | Establish off-the-shelf performance first | Optional | Separate research scope |
+| D46 | Hard-negative mining | No mining workflow | Exclude training-data mining | DEFER | Depends on a future training objective and safe split design | Optional | Separate research scope |
+| D47 | Graph RAG | Docs-only passage search | Exclude graph retrieval | DEFER | No evaluated graph requirement | Optional | Separate product or research scope |
+| D48 | Private dbt artifacts | Public docs corpus | Exclude private artifacts and lineage integration | DEFER | Requires new authorization and isolation | Optional | Separate product scope |
+| D49 | Warehouse access | No production warehouse access in the RAG flow | Exclude warehouse connectors and queries | DEFER | New data and credential boundary | Optional | Separate product scope |
+| D50 | dbt command execution | Answers may show commands as text | Exclude autonomous dbt command execution | DEFER | New execution boundary and unrelated to docs QA | Optional | Separate product scope |
+| D51 | Multi-agent orchestration | Single composed request flow | Exclude multi-agent frameworks and workflows | DEFER | No demonstrated orchestration need | Optional | Separate product scope |
+| D52 | Generator fine-tuning | Prompted provider models | Exclude generator training | DEFER | Baseline, context and faithfulness work comes first | Optional | Separate research scope |
+| D53 | Kubernetes | Local launcher and Docker Compose | Exclude Kubernetes | DEFER | No deployment requirement | Optional | Separate operations scope |
+| D54 | Microservices | Modular monolith | Exclude service decomposition | DEFER | Adds coordination without a measured need | Optional | Separate operations scope |
+| D55 | Database migration | Local and Qdrant adapters work | Exclude new database or cache backend migration | DEFER | Existing storage is sufficient for the current plan | Optional | Separate operations scope with measured need |
+| D56 | Frontend replacement | React workbench | Exclude a replacement UI | DEFER | Existing integration serves current scope | Optional | Separate product scope |
+| D57 | Mandatory cloud migration | Local Ollama and hosted OpenRouter supported | Exclude a mandatory migration in either direction | DEFER | Preserve deployment choices | Optional | Separate operations scope |
+| D58 | Application rewrite | Existing modular `app/` | Exclude rewrite and `src/dbt_rag/` relocation | DEFER | Preserving entry points avoids unnecessary migrations | Optional | Separate project scope |
+| D59 | Existing store tuning | Local and Qdrant supported | Tune or compare existing adapters only for measured bottlenecks | CONDITIONAL | Current corpus fits the established setup | Optional | Scale benefit and D18 parity |
+| D60 | Exact identifier boosts | BM25 tokenization and existing lexical scoring | Trial a bounded boost or correct a demonstrated tokenizer defect | CONDITIONAL | Restore technical matches if D11 identifies recurrent gaps | Optional | Exact-match slice improves without a global regression |
+| D61 | Version/scope metadata filtering | Pre-cutoff document restrictions, limited source metadata | Test explicit version/scope filters for labeled ambiguity | CONDITIONAL | Avoid ranking wrong scope when reliable metadata exists | Optional | Wrong-scope hits decrease without dropping valid alternatives |
+| D62 | Benchmark extension | Initial ~100-question plan | Grow to ~300 or more when uncertainty or sparse slices justify it | CONDITIONAL | Additional independent questions improve precision | Optional | Fill preregistered gaps and keep grouped splits independent |
+| D63 | Structural adequacy baseline | Test suite covers many individual interfaces | Reuse offline fixtures and record an M1 parity recipe for later structural edits | VERIFY | Separate behavioral evidence from architectural proposals | M1 | Repeatable order, ties, prompt and answer checks documented |
+| D64 | Existing retrieval default change | Hybrid incumbent, Dense and lexical controls | Allow Dense or Hybrid+lexical as default only on new evidence | CONDITIONAL | Small historical samples give no defensible default switch | M4–M6 | D03 paired promotion gate and D16 frozen release checks |
+
+## Execution details and rollback
+
+Read each matrix row with its execution record below. The milestone documents give the affected symbols, prerequisites, implementation sequence, acceptance fixtures and validation commands. Optional experiments use their per-ID rows in [activation criteria](08-optional.md#conditional-actions-and-activation-criteria).
+
+| IDs | Files and prerequisites | Benefit and principal risk | Validation and rollback |
+|---|---|---|---|
+| D01, D13 | [M0](01-baseline.md), `app/providers.py`, `eval/compare.py`, pinned artifacts or explicit availability notes | Comparability. Drift, warm-up effects and historical metadata gaps | Compare manifests and four-arm reports. Use scratch artifacts and retain the prior index and report |
+| D17, D22, D23, D63 | [M1](02-architecture.md), [target ownership](02a-target-structure.md), M0 and existing fixtures | Clear boundaries. Mechanical moves can change imports, order or response shape | Link and parity audit. Revert the isolated documentation or structural diff |
+| D02, D03, D21 | [M2](03-evaluation.md), `eval/`, `app/service.py`, `app/observability/tracing.py`. M1 contracts | Reproducible, attributable evidence. Review cost, schema drift and trace overhead | Legacy readers, labeled/fake fixtures and paired reports. Keep historic datasets, traces and formats. Revert additive diagnostics or use legacy report paths |
+| D04, D05, D18 | [M3](04-ingestion.md), ingestion, locking, store and audit harness. M2 labels and pinned source | Verifiable evidence coverage. Provenance schema and migration risk | Full and incremental audits plus failure-injection tests. Restore prior release/index and paired Qdrant generation |
+| D06–D11, D25, D64 | [M4](05-retrieval.md), retrieval, provider scoring and compare harness. M2–M3 gates | Improve ranking with bounded work. Rerank latency, truncation and adapter failures | Four controls, paired neural trials and fallback tests. Disable candidate and restore prior config |
+| D12, D14, D15, D24, D26 | [M5](06-context-generation.md), context, generator, verifier and evaluation. M4 frozen input | Better use of evidence and fewer material unsupported claims. False abstention, citation drift and verifier delay | Prompt parity, semantic fixtures and joint quality gates. Revert extraction separately or disable verification and retain established citation checks |
+| D16, D18–D20, D22, D25, D64 | [M6](07-release.md), existing CI, API, workbench, delivery and operator docs. Frozen milestone results | Safe integration. Held-out leakage and incompatible rollbacks | One frozen release comparison and rollback drill. Restore prior code, config, model and index set together |
+| D27–D41, D59–D62 | [Optional experiments](08-optional.md), fixed controls and evidence of the stated trigger | Address residual failures. Additional compute, maintenance and selection bias | Pre-register the affected slice, budgets and paired gates. Keep flags off and remove candidate-only artifacts if rejected |
+| D42–D58 | Existing relevant boundaries in [target ownership](02a-target-structure.md) | Keep scope and operating burden bounded | Scope review for every release. No migration or rollback artifact is needed |
+
+## Summary
+
+- **Mandatory implementation** D02–D04, D12, D16–D17 and D21.
+- **Mandatory experiments** D10 and D15. Their production changes require D25 and D24, respectively.
+- **Verification** D01, D11, D22 and D63.
+- **Retained** D05–D09, D13–D14 and D18–D20.
+- **Conditional** D23–D41, D59–D62 and D64. Change an existing default only through its recorded promotion decision.
+- **Deferred** D42–D58.

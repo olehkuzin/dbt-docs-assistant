@@ -1,10 +1,13 @@
-# Modernization plan rules
+# Modernization plan instructions
 
-Apply these rules when editing this roadmap or executing one of its modules.
-Follow the [repository guide](../AGENTS.md) for ordinary development.
+Apply these instructions when editing the plan or implementing a milestone.
 
-- Start with the [plan index](README.md), [decision register](00-decisions.md), and the relevant module. Check current code and completed work before implementing any listed action.
-- Use one module or experiment at a time. Review its dependency, acceptance gate, and rollback path before starting. Keep the serving default until a comparison supports changing it.
-- Treat experiments marked conditional as work to consider when their documented trigger is met. Keep the comparison corpus, generator, and budget fixed unless they are the variable under test. Tune on validation and keep the final test split untouched.
-- Update the module status using commands actually run, corpus and model identifiers, measured outcomes, limitations, and the rollback point. A blocked live run leaves its gate open.
-- Preserve the docs-only scope. Private-data ingestion and hosted inference require separate authorization under the repository rules.
+1. Work from the repository root and check the current branch and working tree. Follow [repository instructions](../AGENTS.md), workspace instructions and applicable nested [backend](../app/AGENTS.md), [evaluation](../eval/AGENTS.md) and [frontend](../web/AGENTS.md) guidance.
+2. Read the [roadmap](README.md), [decision register](00-decisions.md), [target structure](02a-target-structure.md), current [architecture](../ARCHITECTURE.md) and milestone in scope. Inspect current code, tests, current configuration, previous completion reports and available artifacts before editing.
+3. Implement only the authorized milestone and honor its dependency gates. Verify and preserve existing behavior. Keep the serving default and public contracts until a recorded decision and measured gate support a change. Conditional work requires its stated trigger and authorization. Deferred work stays outside the milestone.
+4. Keep parity changes separate from algorithmic changes. Check deterministic candidate order and ties, exact prompts, packed IDs and citation mapping, provider call counts and API-visible behavior for any affected interface. Avoid speculative refactoring and duplicate implementations.
+5. Before deviating from target ownership or changing a public contract, record an explicit decision with the problem, affected callers, proposed path, alternatives considered, compatibility/migration, tests and rollback. Update the authoritative register/target document once the decision is authorized. Do not silently change a priority or architectural boundary.
+6. Run the relevant offline and authorized local checks. Use isolated corpora/indexes and protect the final split. Record exact commands, versions/digests, denominators, effective config, errors and actual outputs. Mark unavailable measurements and distinguish execution errors from abstentions. Never invent outcomes or treat offline fakes as model-quality evidence.
+7. Keep the corpus docs-only, maintain query/admin boundaries, preserve atomic snapshots and redaction, and keep secrets and raw artifacts out of Git. Hosted inference requires explicit authorization.
+8. Update the milestone's completion report with implemented and verified IDs, files and contracts, run evidence, blockers, uncertainties, unused options, promotion disposition, rollback point and next eligible milestone. Report a blocked live gate as open.
+9. Commit every important plan or implementation change and push the working branch before handoff. Follow the repository Git rules and include the commit and branch in the completion report.
