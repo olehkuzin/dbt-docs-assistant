@@ -1,5 +1,7 @@
 # Docs Assistant frontend
 
+See [web/AGENTS.md](AGENTS.md) for change and verification rules.
+
 React 19.3, TypeScript, Vite 8, and plain CSS. The four-page reference is
 `../design/docs-assistant.html`. Styling tokens are defined in `src/styles.css`;
 IBM Plex Sans/Mono are requested from Google Fonts as in the reference. Local

@@ -1,0 +1,11 @@
+# M5 — Context and trustworthy answers (MUST + CONDITIONAL)
+
+Start from the [existing generator](../app/generation/generator.py), which packs up to the retrieval cutoff under a UTF-8 byte budget and reports the selected IDs. Measure missed and duplicate evidence. Compare model-aware token accounting, evidence provenance, and deduplication against the existing packer where the traces indicate a gap. Retain top-5 control. Preserve scope/version and original excerpts. Dynamic K, diversity and parent expansion are conditional experiments, not automatic defaults. Budget includes prompt and output allowance.
+
+Keep Ollama generator and baseline prompt as control. Reuse the typed generation result, answer statuses, and citation validation. Extend provenance where claim grading needs resolved evidence spans. Add scope and support regression fixtures. If validation shows recurring material errors, compare a claim verifier against human labels and measure false positives, false negatives, and latency. Do not let generator self-label count as independent verification. Unsupported claims: correct or remove; if necessary claims cannot be supported, return partial answer or abstain explicitly. Verify revised text too. Do not silently hide execution failures as abstentions.
+
+Regression cases: source vs table freshness selector; project example vs universal dbt clean defaults; full_refresh precedence; missing incremental_predicates evidence; private production duration/budget must remain unanswered without authorized data. Treat retrieved text as untrusted evidence, not instructions; test injected instructions and fabricated citations. No arbitrary command execution.
+
+Conditional: bounded second retrieval if evidence insufficient and failure recoverable; preserve original identifiers and query, max two retries plus time/token cap. Add only after single-pass quality measured. Query rewrite and verifier extra inference must justify cost.
+
+Gate: citations resolve; scope and unsupported-claim regression fixtures pass; verifier separately assessed if trialed; compare supported answer/false abstention and latency against M2 baseline. Rollback to prior pipeline/config, retain checks for citation validity.

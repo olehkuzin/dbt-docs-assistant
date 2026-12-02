@@ -1,5 +1,7 @@
 # Architecture
 
+See [backend contracts](app/AGENTS.md) for changes to this design.
+
 The composition root in `app/service.py` wires ingestion, retrieval, generation,
 observability, and provider protocols. [README.md](README.md) describes operation,
 configuration, migration, and measured results.
