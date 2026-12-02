@@ -1,5 +1,7 @@
 # Migrate inference providers
 
+See [backend contracts](../app/AGENTS.md) for provider changes and [evaluation rules](../eval/AGENTS.md) for comparisons.
+
 The supported inference providers are OpenRouter and Ollama. Chat and embeddings
 can use different providers. The deterministic `hash` embedder and `fake` LLM
 remain available for offline tests and evaluation.
