@@ -19,7 +19,6 @@ citation validation and requires explicit API opt-in.
 | `tests/` | Offline backend regression tests |
 | `eval/` | Evaluation runner, labeled datasets, and small offline smoke corpus |
 | `scripts/` | Local launcher, ingestion CLI, corpus publication, and Qdrant checks |
-| `design/docs-assistant.html` | Current four-page visual reference |
 | `docs/` | Development workflow, provider migration, and published evaluation reports |
 | `dbt-rag-plan/` | Modernization milestones and acceptance criteria |
 | `data/` | Local corpus, indexes, and runtime state (generated, gitignored) |
@@ -97,7 +96,7 @@ excerpts instead, run `.venv/bin/python -m scripts.run_local --answer-mode stric
 
 This starts Ollama if needed, downloads missing models, updates the local index,
 and serves **Docs Assistant at http://127.0.0.1:8501**. The React/TypeScript
-frontend follows the four pages in `design/docs-assistant.html`:
+workbench has four pages.
 
 - **Ask:** conversational answers, follow-up questions, language selection,
   Markdown/code, inspectable source passages, retrieval controls, and chat export.

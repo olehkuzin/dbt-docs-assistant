@@ -150,9 +150,9 @@ hosted model price just because a model tag happens to match a pricing alias.
 
 ## React documentation workbench
 
-`web/` contains a React 19, TypeScript, and Vite application with four pages matching
-`design/docs-assistant.html`. Components, typed API access, conversation utilities,
-and pages live in separate modules. The refreshed design uses IBM Plex typography
+`web/` contains the four-page workbench built with React 19, TypeScript, and Vite.
+Components, typed API access, conversation utilities, and pages live in separate
+modules. The refreshed design uses IBM Plex typography
 through Google Fonts with licensed local font fallbacks, a dark top navigation,
 and border-led sections. Markdown is rendered as React elements; raw HTML and
 images remain inert, and external links accept HTTP(S) only.
