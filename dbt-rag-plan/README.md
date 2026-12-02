@@ -6,10 +6,10 @@ Start at the repository [AGENTS.md](../AGENTS.md) and the [development workflow]
 
 | Module | Scope | Status |
 | --- | --- | --- |
-| [M0 · Baseline](01-baseline.md) | Rerun the four retrieval arms on pinned docs with snippets | Pinned subset passed offline. Full pinned corpus and Ollama rerun pending |
-| [M1 · Architecture](02-architecture.md) | Confirm existing module contracts and refactor only where needed | Inventory after M0 |
+| [M0 · Baseline](01-baseline.md) | Rerun the four retrieval arms on pinned docs with snippets | Passed on the full pinned corpus with Ollama |
+| [M1 · Architecture](02-architecture.md) | Confirm existing module contracts and refactor only where needed | Next. Inventory existing interfaces |
 | [M2 · Evaluation](03-evaluation.md) | Alternative evidence sets, broader labels, and promotion criteria | Passage diagnostics and gold-context controls exist |
-| [M3 · Ingestion](04-ingestion.md) | Validate source-to-index coverage | Snippet fix merged. Full corpus validation pending |
+| [M3 · Ingestion](04-ingestion.md) | Validate source-to-index coverage | Predicate verified on the full corpus. Six unrelated unresolved references remain |
 | [M4 · Retrieval](05-retrieval.md) | Diagnose retrieval failures and choose experiments | Hybrid is incumbent. Neural reranking depends on validation evidence |
 | [M5 · Context and answers](06-context-generation.md) | Measure context loss, scope, and factual support | Existing context packing and citation validation are controls |
 | [M6 · Release](07-release.md) | Evaluate the frozen pipeline and document rollback | Pending |
@@ -19,6 +19,6 @@ Use the [decision register](00-decisions.md) for required work and experiment tr
 
 ## Start the next task
 
-> Execute M0 only. Use merged code and the baseline runbook. Preserve the active index and keep the four retrieval arms and generator settings fixed. Record the pinned corpus commit, model digests, exact commands, and whether the serving arm answers the predicate question with cited evidence. Report every acceptance gate as passed, failed, or blocked.
+> Execute M1 only. Use the existing architecture and the recorded M0 baseline. Inventory the contracts that M2 needs, identify tests that cover them, and propose changes only for concrete interface gaps.
 
 After each module, update its status with the evidence, unverified gates, and next eligible task. [Plan-specific rules](AGENTS.md)
