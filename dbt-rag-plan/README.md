@@ -6,7 +6,7 @@ Start at the repository [AGENTS.md](../AGENTS.md) and the [development workflow]
 
 | Module | Scope | Status |
 | --- | --- | --- |
-| [M0 · Baseline](01-baseline.md) | Rerun the four retrieval arms on pinned docs with snippets | Next. Historical Ollama run reviewed. Corrected corpus run pending |
+| [M0 · Baseline](01-baseline.md) | Rerun the four retrieval arms on pinned docs with snippets | Pinned subset passed offline. Full pinned corpus and Ollama rerun pending |
 | [M1 · Architecture](02-architecture.md) | Confirm existing module contracts and refactor only where needed | Inventory after M0 |
 | [M2 · Evaluation](03-evaluation.md) | Alternative evidence sets, broader labels, and promotion criteria | Passage diagnostics and gold-context controls exist |
 | [M3 · Ingestion](04-ingestion.md) | Validate source-to-index coverage | Snippet fix merged. Full corpus validation pending |
