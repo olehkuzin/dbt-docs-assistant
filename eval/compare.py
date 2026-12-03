@@ -6,46 +6,52 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import random
+import resource
+import secrets
 import statistics
+import sys
 import time
-from collections.abc import Collection
+from collections.abc import Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
 
 from app.config import Settings
 from app.generation.generator import GenerationResult
-from app.ingestion.parser import parse_file
-from app.locking import deadline
+from app.locking import deadline, process_lock
 from app.models import Chunk, ScoredChunk
 from app.retrieval.pipeline import RetrievalConfig
 from app.service import Service
 
+from eval.benchmark import (
+    ERRORS,
+    STAGES,
+    EvidenceResolver,
+    Record,
+    audit_splits,
+    evidence_sets,
+    is_answerable,
+    load_cases,
+    read_review,
+    stable_digest,
+)
+from eval.manifest import (
+    archive_embedding_pin,
+    file_sha256,
+    run_manifest,
+    runtime_metadata,
+    verify_replay,
+)
+from eval.metrics import outcome as outcome
+from eval.metrics import summarize
 from eval.run_eval import corpus_digest, eval_settings, settings_summary
 
-Record = dict[str, Any]
 HELDOUT = Path(__file__).with_name("heldout.jsonl")
 
 
-def normalized(text: str) -> str:
-    return " ".join(text.split())
-
-
-def evidence_map(case: Record, corpus: Path, chunks: Collection[Chunk]) -> list[Record]:
-    evidence = []
-    for item in case["evidence"]:
-        path = corpus / item["path"]
-        if not path.resolve().is_relative_to(corpus.resolve()):
-            raise ValueError("evidence path outside corpus")
-        doc = parse_file(path, corpus) if path.is_file() else None
-        quote = normalized(item["quote"])
-        if not quote:
-            raise ValueError("empty evidence label")
-        ids = [
-            c.chunk_id for c in chunks if c.doc_path == item["path"] and quote in normalized(c.text)
-        ]
-        evidence.append({**item, "parsed": bool(doc and quote in normalized(doc.text)), "ids": ids})
-    return evidence
+def _elapsed(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000, 2)
 
 
 def answer_record(result: GenerationResult, chunks: dict[str, Chunk]) -> Record:
@@ -62,6 +68,11 @@ def answer_record(result: GenerationResult, chunks: dict[str, Chunk]) -> Record:
             for c in result.citations
         ],
         "validation_error": result.parse_error,
+        "usage": {
+            "input_tokens": result.usage_input_tokens or None,
+            "output_tokens": result.usage_output_tokens or None,
+            "cost_usd": None,
+        },
     }
 
 
@@ -72,52 +83,120 @@ def trial(
     evidence: list[Record],
     chunks: dict[str, Chunk],
 ) -> Record:
-    stages: dict[str, Collection[str]] = {}
+    stages: dict[str, list[str]] = {}
+    diagnostics: Record = {
+        "stage_counts": {},
+        "ranked_scores": None,
+        "stage_latency_ms": dict.fromkeys(
+            (
+                "bm25",
+                "dense",
+                "fusion",
+                "rerank",
+                "retrieval",
+                "packing",
+                "generation",
+                "verification",
+            )
+        ),
+        "call_counts": dict.fromkeys(("embedding", "generation", "reranker", "verification")),
+        "fallbacks": None,
+    }
     started = time.perf_counter()
+    phase = "retrieval"
     try:
         with deadline(service.settings.request_timeout_seconds):
             retrieval = service.retriever.retrieve(case["question"], config)
-            stages["candidates"] = retrieval.candidate_ids
+            stages["candidates"] = list(retrieval.candidate_ids)
             stages["ranked"] = [c.chunk_id for c in retrieval.chunks]
+            if config.bm25_only:
+                stages["bm25"] = stages["candidates"]
+            elif not config.enable_hybrid:
+                stages["dense"] = stages["candidates"]
+            if "reranked" in retrieval.stages:
+                stages["rerank_input"] = stages["candidates"][: config.rerank_candidates]
+            diagnostics["stage_counts"] = retrieval.stages
+            diagnostics["stage_latency_ms"]["retrieval"] = retrieval.latency_ms
+            diagnostics["call_counts"]["embedding"] = int(not config.bm25_only)
+            diagnostics["call_counts"]["reranker"] = int("reranked" in retrieval.stages)
+            diagnostics["ranked_scores"] = [
+                {
+                    "id": item.chunk_id,
+                    "rank": item.rank,
+                    "score": item.score,
+                    "bm25_score": item.bm25_score,
+                    "vector_score": item.vector_score,
+                    "rerank_score": item.rerank_score,
+                }
+                for item in retrieval.chunks
+            ]
+            phase = "generation"
+            generation_started = time.perf_counter()
             result = service.generator.generate(case["question"], retrieval.chunks)
-            stages["packed"] = result.packed_ids
+            diagnostics["stage_latency_ms"]["generation"] = _elapsed(generation_started)
+            if result.no_context:
+                diagnostics["call_counts"]["generation"] = 0
+            elif not service.settings.generation_repair_attempts:
+                diagnostics["call_counts"]["generation"] = 1
+            stages["packed"] = list(result.packed_ids)
             stages["cited"] = [c.chunk_id for c in result.citations]
             reply = answer_record(result, chunks)
     except Exception as exc:
-        reply = {"status": "error", "error": type(exc).__name__, "answer": "", "citations": []}
-    elapsed = round((time.perf_counter() - started) * 1000, 2)
-    diagnostics = [
-        {
-            "path": item["path"],
-            "quote": item["quote"],
-            "parsed": item["parsed"],
-            "indexed": bool(item["ids"]),
-            **{
-                name: bool(set(item["ids"]).intersection(stages[name])) if name in stages else None
-                for name in ("candidates", "ranked", "packed", "cited")
-            },
+        reply = {
+            "status": "error",
+            "error": type(exc).__name__,
+            "error_stage": phase,
+            "answer": "",
+            "citations": [],
         }
-        for item in evidence
-    ]
+
+    elapsed = _elapsed(started)
+    coverage = []
+    for span in evidence:
+        available = {
+            stage: bool(set(span["ids"]).intersection(ids)) for stage, ids in stages.items()
+        }
+        checkpoints = {
+            "source": span["source"],
+            "parsed": span["parsed"],
+            "indexed": bool(span["ids"]),
+            **dict.fromkeys(("candidates", "rerank_input", "ranked", "packed", "cited")),
+            **available,
+        }
+        loss = next((name for name, present in checkpoints.items() if present is False), None)
+        coverage.append(
+            {
+                **span,
+                **checkpoints,
+                "first_loss": loss,
+                **{stage: available.get(stage) for stage in STAGES},
+            }
+        )
     return {
         **reply,
         "latency_ms": elapsed,
-        "evidence": diagnostics,
-        "stage_ids": {k: list(v) for k, v in stages.items()},
+        "evidence": coverage,
+        "stage_ids": stages,
+        "diagnostics": diagnostics,
     }
 
 
-def gold_trial(service: Service, case: Record) -> Record:
-    # The labeled passage is supplied even if ingestion lost it. Preserve the same
-    # generation policy, context packing and citation validation as the serving arm.
+def gold_trial(service: Service, case: Record, group: Sequence[Record]) -> Record:
+    # V1 uses actual resolved source text. Preserve supplied quotes for the legacy control.
     passages = [
         ScoredChunk(
             Chunk(
-                f"gold-{i}", e["quote"], e["path"], e["path"], Path(e["path"]).stem, "Gold passage"
+                f"gold-{i}",
+                str(span.get("source_text", span["quote"])),
+                span["path"],
+                span["path"],
+                Path(span["path"]).stem,
+                "Gold passage",
+                heading_path=tuple(span.get("heading") or ()),
             ),
             1,
         )
-        for i, e in enumerate(case["evidence"])
+        for i, span in enumerate(group)
     ]
     try:
         with deadline(service.settings.request_timeout_seconds):
@@ -127,11 +206,7 @@ def gold_trial(service: Service, case: Record) -> Record:
         return {"status": "error", "error": type(exc).__name__, "answer": "", "citations": []}
 
 
-def comparison(service: Service, dataset: Path) -> Record:
-    cases = [json.loads(line) for line in dataset.read_text().splitlines() if line.strip()]
-    if not cases or len({q["id"] for q in cases}) != len(cases):
-        raise ValueError("comparison requires unique labeled questions")
-    settings = service.settings
+def comparison_configs(settings: Settings) -> tuple[str, dict[str, RetrievalConfig]]:
     base = RetrievalConfig.from_settings(settings)
     configs = {
         "hybrid": replace(base, enable_hybrid=True, enable_rerank=False),
@@ -140,53 +215,59 @@ def comparison(service: Service, dataset: Path) -> Record:
         "hybrid_rerank": replace(base, enable_hybrid=True, enable_rerank=True),
     }
     serving = next((name for name, cfg in configs.items() if cfg == base), "serving")
-    configs = {serving: base, **configs}
+    return serving, {serving: base, **configs}
+
+
+def comparison(
+    service: Service,
+    dataset: Path,
+    *,
+    cases: list[Record] | None = None,
+    manifest: Record | None = None,
+) -> Record:
+    cases = load_cases(dataset) if cases is None else cases
+    settings = service.settings
+    serving, configs = comparison_configs(settings)
     chunks = {c.chunk_id: c for c in service.retriever.store.all_chunks()}
+    resolver = EvidenceResolver(settings.corpus_dir, chunks.values())
     rows = []
     names = list(configs)
     for i, case in enumerate(cases):
-        evidence = evidence_map(case, settings.corpus_dir, chunks.values())
+        evidence = resolver.map(case)
         # Rotate arm order to distribute model warm-up effects across the comparison.
-        arms = {
-            name: trial(service, configs[name], case, evidence, chunks)
-            for name in names[i % len(names) :] + names[: i % len(names)]
-        }
+        order = names[i % len(names) :] + names[: i % len(names)]
+        arms = {name: trial(service, configs[name], case, evidence, chunks) for name in order}
+        alternatives = evidence_sets(case, evidence)
+        if "schema_version" in case:
+            alternatives = [group for group in alternatives if all(s["parsed"] for s in group)]
+        gold = gold_trial(service, case, alternatives[0]) if alternatives else None
         rows.append(
-            {**case, "arms": arms, "gold_context": gold_trial(service, case) if evidence else None}
+            {
+                **case,
+                "trial_order": order,
+                "arms": arms,
+                "gold_context": gold,
+                "gold_context_set": [s["id"] for s in alternatives[0]]
+                if gold and "schema_version" in case
+                else None,
+            }
         )
-    revision_file = settings.corpus_dir / ".source.json"
-    revision = json.loads(revision_file.read_text())["revision"] if revision_file.exists() else None
     return {
+        "schema_version": 2,
+        "manifest": manifest,
         "settings": {
             **settings_summary(settings),
             "prompt": settings.prompt_variant,
             "rrf_k": settings.rrf_k,
             "chunk_strategy": settings.chunk_strategy,
         },
-        "corpus_revision": revision,
+        "corpus_revision": resolver.revision,
         "corpus_sha256": corpus_digest(settings.corpus_dir),
         "dataset_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(),
         "serving_arm": serving,
         "configs": {k: asdict(v) for k, v in configs.items()},
         "questions": rows,
     }
-
-
-def outcome(answer: Record, answerable: bool) -> str:
-    if answer["status"] in {"error", "generation_failed"}:
-        return "Error"
-    if answer["status"] != "answered":
-        return "Missed answer" if answerable else "Appropriate abstention"
-    if not answerable:
-        return "Incorrect"
-    review = answer.get("review")
-    if review is None:
-        return "Needs review"
-    if type(review["correct"]) is not bool or type(review["supported"]) is not bool:
-        raise ValueError("review requires boolean correct and supported fields")
-    if not review["correct"]:
-        return "Incorrect"
-    return "Supported" if review["supported"] else "Unsupported"
 
 
 def markdown(report: Record) -> str:
@@ -216,7 +297,7 @@ def markdown(report: Record) -> str:
     ]
     for arm in report["configs"]:
         trials = [q["arms"][arm] for q in report["questions"]]
-        counts = [outcome(q["arms"][arm], bool(q["evidence"])) for q in report["questions"]]
+        counts = [outcome(q["arms"][arm], is_answerable(q), q) for q in report["questions"]]
         times = sorted(t["latency_ms"] for t in trials)
         values = [str(counts.count(h)) for h in headings]
         values += [
@@ -239,7 +320,7 @@ def markdown(report: Record) -> str:
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for q in report["questions"]:
-        oracle = outcome(q["gold_context"], True) if q["gold_context"] else "—"
+        oracle = outcome(q["gold_context"], True, q) if q["gold_context"] else "—"
         for arm, run in q["arms"].items():
             for item in run["evidence"] or [{}]:
                 cells = [
@@ -248,31 +329,223 @@ def markdown(report: Record) -> str:
                 ]
                 lines.append(
                     "| "
-                    + " | ".join([q["id"], arm, *cells, outcome(run, bool(q["evidence"])), oracle])
+                    + " | ".join([q["id"], arm, *cells, outcome(run, is_answerable(q), q), oracle])
                     + " |"
                 )
+    if report.get("schema_version") == 2:
+        lines.extend(
+            [
+                "",
+                "## Reviewed answer metrics",
+                "",
+                "| Arm | Fully supported | Answer reviews | Genuine abstention recall | "
+                "False abstention | Errors |",
+                "|---|---|---|---|---|---|",
+            ]
+        )
+        for arm, metrics in summarize(report)["overall"].items():
+            fields = [
+                metrics["answer"][name]
+                for name in (
+                    "supported_answers",
+                    "answer_review_coverage",
+                    "abstention_recall",
+                    "false_abstention",
+                    "execution_failure",
+                )
+            ]
+            display = [
+                "—"
+                if field["denominator"] == 0
+                else f"{field['numerator']:g}/{field['denominator']}"
+                for field in fields
+            ]
+            lines.append("| " + " | ".join([arm, *display]) + " |")
     return "\n".join(lines) + "\n"
+
+
+def _write_json(path: Path, value: Record) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def export_review(report: Record, destination: Path) -> None:
+    """Give reviewers answers and source excerpts without identifying evaluation arms."""
+    if destination.exists() or destination.with_suffix(".key.json").exists():
+        raise ValueError("review packet and key paths must be unused")
+    entries = []
+    mapping = {}
+    for case in report["questions"]:
+        answers = {**case["arms"], "gold_context": case["gold_context"]}
+        for name, answer in answers.items():
+            if not answer or answer["status"] != "answered":
+                continue
+            key = secrets.token_hex(16)
+            mapping[key] = {"question": case["id"], "arm": name}
+            entries.append(
+                {
+                    "key": key,
+                    "question": case["question"],
+                    "scope": case.get("scope", {}),
+                    "language": case.get("language"),
+                    "answerability": is_answerable(case),
+                    "required_claims": case.get("required_claims", []),
+                    "forbidden_claims": case.get("forbidden_claims", []),
+                    "rubric": case.get("rubric", case.get("reference_answer")),
+                    "answer": answer["answer"],
+                    "citations": [
+                        {key: citation[key] for key in ("ref", "path", "text")}
+                        for citation in answer["citations"]
+                    ],
+                }
+            )
+    random.SystemRandom().shuffle(entries)
+    _write_json(destination, {"schema_version": 1, "entries": entries})
+    mapping_file = destination.with_suffix(".key.json")
+    with open(mapping_file, "x", encoding="utf-8", opener=_private_file) as stream:
+        json.dump(
+            {"schema_version": 1, "report_sha256": stable_digest(report), "mapping": mapping},
+            stream,
+            indent=2,
+        )
+        stream.write("\n")
+
+
+def _private_file(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
+def apply_reviews(report: Record, labels: Record, key: Record) -> None:
+    if key["report_sha256"] != stable_digest(report):
+        raise ValueError("review key does not match the raw report")
+    cases = {case["id"]: case for case in report["questions"]}
+    seen = set()
+    for entry in labels["entries"]:
+        token = entry["key"]
+        if token in seen or token not in key["mapping"]:
+            raise ValueError("duplicate or unknown review key")
+        seen.add(token)
+        target = key["mapping"][token]
+        case = cases[target["question"]]
+        arm = target["arm"]
+        answer = case["gold_context"] if arm == "gold_context" else case["arms"][arm]
+        answer["review"] = entry["review"]
+        if read_review(case, answer) is None:
+            raise ValueError("review packet imports require versioned answer review data")
+
+
+def audit_datasets(paths: list[Path], corpus: Path, *, require_reviewed: bool) -> Record:
+    splits = audit_splits(
+        paths,
+        [HELDOUT, HELDOUT.with_name("dataset.jsonl"), HELDOUT.with_name("smoke_dataset.jsonl")],
+    )
+    resolver = EvidenceResolver(corpus)
+    output: Record = {}
+    for split, cases in splits.items():
+        failures = [
+            {"id": case["id"], "span": span["id"], "reason": span["resolution"]}
+            for case in cases
+            for span in resolver.map(case)
+            if not span["parsed"]
+        ]
+        approved = sum(case["label_review"]["status"] == "approved" for case in cases)
+        output[split] = {
+            "questions": len(cases),
+            "groups": len({case["group_id"] for case in cases}),
+            "approved": approved,
+            "unresolved": failures,
+            "slices": {
+                tag: sum(tag in case["tags"] for case in cases)
+                for tag in sorted({tag for case in cases for tag in case["tags"]})
+            },
+        }
+        if require_reviewed and approved != len(cases):
+            raise ValueError(f"{split} split still contains draft labels")
+    return output
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=Path, default=Path("data/corpus"))
     parser.add_argument("--workdir", type=Path, default=Path("data/comparison"))
-    parser.add_argument("--out", type=Path, default=Path("eval/reports/comparison.json"))
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--dataset", type=Path, default=HELDOUT)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--render", type=Path, help="render a reviewed comparison JSON")
+    parser.add_argument("--replay", type=Path, help="verify identity against a prior comparison")
+    parser.add_argument("--expected-dataset-sha256", help="required for a frozen test split")
+    parser.add_argument(
+        "--audit-datasets", type=Path, nargs="+", help="check labels without inference"
+    )
+    parser.add_argument("--require-reviewed", action="store_true")
+    parser.add_argument("--blind-review", type=Path, help="export a blinded packet from a report")
+    parser.add_argument("--apply-review", type=Path, help="import packet reviews with --render")
+    parser.add_argument("--review-key", type=Path, help="private arm mapping for --apply-review")
     args = parser.parse_args()
-    if args.render:
-        args.render.with_suffix(".md").write_text(markdown(json.loads(args.render.read_text())))
-        return
+    try:
+        if args.audit_datasets:
+            audit = audit_datasets(
+                args.audit_datasets, args.corpus, require_reviewed=args.require_reviewed
+            )
+            print(json.dumps(audit, indent=2))
+            if any(info["unresolved"] for info in audit.values()):
+                raise SystemExit(1)
+            return
+        if args.blind_review:
+            if not args.out:
+                raise ValueError("blinded export requires --out")
+            export_review(json.loads(args.blind_review.read_text()), args.out)
+            return
+        if args.render:
+            report = json.loads(args.render.read_text())
+            destination = args.render
+            if args.apply_review:
+                if (
+                    not args.review_key
+                    or not args.out
+                    or args.out.resolve() == args.render.resolve()
+                ):
+                    raise ValueError("review import requires --review-key and a separate --out")
+                apply_reviews(
+                    report,
+                    json.loads(args.apply_review.read_text()),
+                    json.loads(args.review_key.read_text()),
+                )
+                report["metrics"] = summarize(report)
+                _write_json(args.out, report)
+                destination = args.out
+            destination.with_suffix(".md").write_text(markdown(report), encoding="utf-8")
+            return
+        if args.apply_review or args.review_key:
+            raise ValueError("review import requires --render")
+        digest = file_sha256(args.dataset)
+        cases = load_cases(args.dataset, require_reviewed=args.require_reviewed)
+        if file_sha256(args.dataset) != digest:
+            raise ValueError("dataset changed while its labels were being loaded")
+        if args.expected_dataset_sha256 and digest != args.expected_dataset_sha256:
+            raise ValueError("dataset digest does not match the frozen split")
+        if any(case.get("split") == "test" for case in cases) and (
+            not args.expected_dataset_sha256
+            or not args.require_reviewed
+            or any(case.get("split") != "test" for case in cases)
+        ):
+            raise ValueError("test execution requires one frozen test split and reviewed labels")
+        args.out = args.out or Path("eval/reports/comparison.json")
+        if args.out.resolve() == args.dataset.resolve():
+            raise ValueError("comparison output must be separate from the dataset")
+        run_comparison(args, cases)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def run_comparison(args: argparse.Namespace, cases: list[Record]) -> None:
     provider = "fake" if args.offline else "ollama"
     if args.offline:
         settings = eval_settings(
             args.corpus, "fake", "hash", embedding_model="hash", llm_model="extractive-stub"
         )
     else:
-        # Match make run-local, including dotenv retrieval and packing overrides.
+        # Match local retrieval overrides, with a scratch local vector store.
         settings = Settings(
             corpus_dir=args.corpus,
             llm_provider="ollama",
@@ -283,23 +556,82 @@ def main() -> None:
             prompt_variant="grounded",
             ollama_url="http://127.0.0.1:11434",
         )
-    settings = settings.model_copy(update={"index_dir": args.workdir / provider})
-    service = Service(settings)
-    try:
-        service.ingest()
-        report = comparison(service, args.dataset)
-    finally:
-        service.close()
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=2) + "\n")
-    args.out.with_suffix(".md").write_text(markdown(report))
+    scratch = (args.workdir / provider).resolve()
+    active = settings.index_dir.resolve()
+    corpus = settings.corpus_dir.resolve()
+    if scratch.is_relative_to(active) or active.is_relative_to(scratch):
+        raise ValueError("comparison workdir must be separate from the configured serving index")
+    if scratch.is_relative_to(corpus) or corpus.is_relative_to(scratch):
+        raise ValueError("comparison workdir must be separate from the corpus")
+    if settings.vector_store != "local":
+        raise ValueError("set RAG_VECTOR_STORE=local to run on an isolated comparison index")
+    settings = settings.model_copy(update={"index_dir": scratch})
+    with process_lock(scratch.with_name(scratch.name + ".comparison.lock")):
+        report = compare_snapshot(settings, args, cases)
+    _write_json(args.out, report)
+    args.out.with_suffix(".md").write_text(markdown(report), encoding="utf-8")
     if any(
-        run["status"] in {"error", "generation_failed"}
+        run["status"] in ERRORS
         for q in report["questions"]
         for run in [*q["arms"].values(), q["gold_context"]]
         if run
     ):
         raise SystemExit(1)
+
+
+def compare_snapshot(settings: Settings, args: argparse.Namespace, cases: list[Record]) -> Record:
+    scratch = settings.index_dir
+    archive = scratch / "index.npz"
+    existed = archive.is_file()
+    before = runtime_metadata(settings)
+    known_pin = archive_embedding_pin(settings, before)
+    service = Service(settings)
+    try:
+        if not args.replay:
+            service.ingest()
+        runtime = runtime_metadata(settings) if not args.offline else before
+        if before["models"] != runtime["models"]:
+            raise ValueError("Ollama model identity changed during index preparation")
+        if settings.embedding_provider == "ollama" and not args.replay:
+            known_pin = archive_embedding_pin(
+                settings, runtime, fresh=not existed or bool(known_pin)
+            )
+        serving, configs = comparison_configs(settings)
+        manifest = run_manifest(
+            service,
+            args.dataset,
+            cases,
+            ["python", "-m", "eval.compare", *sys.argv[1:]],
+            serving,
+            configs,
+            runtime=runtime,
+            archive_embedding_digest=known_pin,
+        )
+        if args.replay:
+            prior_report = json.loads(args.replay.read_text())
+            verify_replay(prior_report.get("manifest") or {}, manifest)
+        report = comparison(service, args.dataset, cases=cases, manifest=manifest)
+        identity = manifest["identity"]
+        if (
+            identity["index_sha256"] != file_sha256(archive)
+            or identity["dataset_sha256"] != report["dataset_sha256"]
+            or identity["corpus_sha256"] != report["corpus_sha256"]
+        ):
+            raise ValueError("comparison inputs changed while trials were running")
+        if not args.offline:
+            after = runtime_metadata(settings)
+            if runtime["models"] != after["models"] or runtime["version"] != after["version"]:
+                raise ValueError("Ollama runtime identity changed while trials were running")
+        report["resources"] = {
+            "process_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            * (1 if sys.platform == "darwin" else 1024),
+            "index_archive_bytes": archive.stat().st_size if archive.is_file() else None,
+            "accelerator_peak_bytes": None,
+        }
+        report["metrics"] = summarize(report)
+        return report
+    finally:
+        service.close()
 
 
 if __name__ == "__main__":

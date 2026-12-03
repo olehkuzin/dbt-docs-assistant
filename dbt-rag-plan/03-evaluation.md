@@ -83,3 +83,21 @@ Revert additive report/loader changes without replacing legacy data or runner in
 ## Required completion report
 
 Record manifest versions and checks, case counts by group and slice, coverage and leakage audit, independent reviewer agreement and adjudications, exact commands, metrics with denominators/uncertainty, pending live checks, freeze digests, rollback point and next milestone.
+
+### M2 implementation checkpoint
+
+D02 and the automated parts of D03 and D21 are implemented. The version 1 benchmark schema and version 1 run manifest are additive to the version 2 comparison report. The CLI keeps the historical four arms, review labels, raw report and renderer and adds source audit, blinded claim review and exact replay checks. D23 records the separation of manifest and shared metrics into evaluator modules in the [target structure](02a-target-structure.md#m2-evaluation-module-decision). No serving code, baseline dataset, package lock, or deployment behavior changed.
+
+The [evaluation runbook](../eval/AGENTS.md#versioned-passage-benchmark) covers the workflow and required commands. A versioned gold control uses the first entirely resolved acceptable evidence set in label order. Retrieval and packed coverage count a set as complete only when all its spans appear. Pure retrieval metrics exclude questions with no complete indexed set and expose those misses separately. Group bootstrap intervals are reported for complete paired review data with at least eight independent groups. A recorded `no_context` is separate from evidence-based `insufficient_context` in the new metrics. Unavailable branch-level scores, split stage timings, fallback instrumentation and accelerator memory remain nullable pending the owning milestones.
+
+| Draft split | Questions | Distinct groups | Source spans resolved and indexed on the pinned corpus | Independently approved |
+|---|---:|---:|---:|---:|
+| Development | 50 | 45 | 50/50 | 0 |
+| Validation | 25 | 20 | 21/21 | 0 |
+| Protected test | Pending custodian | — | — | — |
+
+The question counts include five private-information cases and two out-of-domain cases. The source/index check used the full corrected `46d8d465c12b0a14413b755dca41e57e0f78f4d5` corpus with SHA-256 `274ce96ff10c9bae3f6447c4c04429b9249ae623e7afa26cf040757751b1a4b0`. The two draft digests are `c61e2abf76bf02fbd98e5a90594962c1d6bf4ffeb721bc0bf7ce0f305c39f6e4` and `1467c4931c5fcbbe505f6478f02f606f823b119b3603dd3cf3c575b069d0acaa`, respectively. These identify draft inputs and do not freeze either split. Source auditing found no unresolved draft spans or exact cross-split overlap. The development draft intentionally includes a historic `full_refresh` fact for the alternative-evidence check. A paraphrase and rubric overlap audit, independent reviewer agreement, and the final freeze remain pending.
+
+Validation used the repository Ruff, strict mypy and offline pytest checks, the isolated CI smoke command, and `PYTHONHASHSEED=0 python -m eval.compare --offline` for the eight legacy questions and both draft splits on the full pinned corpus. The 332 arm trials completed with zero execution failures. The extractive stub answered all seven new unanswerable cases across all arms. This is a fixed control behavior and provides no evidence of live abstention quality. Independently reviewed answer metrics are pending. The historical reviewed JSON reproduced the renderer's original tables. Its hand-authored notes remain in the original artifact. Ollama identity capture was checked without live inference. Rollback reverts the M2 evaluator and draft label additions as a unit and leaves the historical runners and reports usable.
+
+**Gate remains open.** Obtain independent review and a custodian-supplied protected split, then audit and freeze all splits before tuning. D21 stage instrumentation awaiting M4 and M5 stays explicitly unavailable. No candidate promotion or next milestone is implied by these engineering checks.

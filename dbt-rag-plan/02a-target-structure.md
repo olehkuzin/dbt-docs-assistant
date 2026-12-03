@@ -185,6 +185,8 @@ dbt-docs-assistant/ [M]
 │   ├── benchmark_validation.jsonl [N]
 │   ├── benchmark_test.jsonl [N, maintainer-controlled artifact]
 │   ├── compare.py [M]
+│   ├── manifest.py [N, D02 capture and replay validation]
+│   ├── metrics.py [N, D23 M2 comparison and review summaries]
 │   ├── run_eval.py [R]
 │   ├── dataset.jsonl [R]
 │   ├── heldout.jsonl [R]
@@ -214,8 +216,11 @@ D23 covers responsibility extraction. Use the existing implementation until the 
 | `app/retrieval/dense.py` | Deferred | Dense search is already owned by `Retriever`, `Embedder` and `VectorStore`. A wrapper would duplicate the boundary |
 | `app/context/builder.py`, `app/context/budget.py`, `app/context/selection.py` and parent package | Conditional extraction | Use `context.py` first. D26 or multiple promoted selectors may later justify a package if policies genuinely diverge |
 | `app/generation/prompts.py`, `app/generation/citations.py`, `app/generation/abstention.py` | Conditional extraction | Keep prompt framing, parsing, repair and result semantics together until mode changes show a testability gap. Move a cohesive responsibility and its callers in one parity change |
-| `eval/metrics.py` | Conditional extraction | Extract when multiple runner entry points must share identical validated metrics |
 | `src/dbt_rag/`, new persistence service or deployment packages | Deferred | D54–D58 preserve the monolith, storage, workbench and packaging |
+
+### M2 evaluation module decision
+
+D02 and D23 scope two evaluator-only modules. Capture and exact replay validation must run before the first trial and be testable independently of inference, so they live in `eval/manifest.py`. The comparison and reviewed-report entry points consume the same outcome classifier and summary computation in `eval/metrics.py`. `eval.compare` retains its CLI, takes the application snapshots through existing contracts and orchestrates datasets, trials and reports. The historical evaluator and serving imports stay independent of these modules.
 
 ## Current-to-target migration mapping
 
@@ -233,7 +238,7 @@ D23 covers responsibility extraction. Use the existing implementation until the 
 | [`app/ingestion/`](../app/ingestion/) parser, chunker, indexer, manifest, quality | Same. Extend parser diagnostics, ingestion accounting and quality audit in place | D04–D05, D18 | Evidence coverage gap has a clear owner | M3 | Full pinned inventory, transactional failure tests, offset and snippet fixtures |
 | [`app/observability/`](../app/observability/) `TraceRecord`, `Tracer` | Same. Extend bounded default-redacted diagnostics | D21 | Measurements share current operational contract | M2, M4–M6 | Redaction, missing metrics, retention and failure isolation |
 | [`app/api/`](../app/api/) schemas, routes, middleware and workbench routes | Same | D19–D20, D22 | Stable API mounts and workbench integration | M1, M6 | Route/auth/alias parity and web types |
-| [`eval/`](../eval/) `run_eval`, `compare`, reports and datasets | Existing commands and fixtures. Add typed labels and review support in `eval/benchmark.py`, used by `compare.py` | D01–D03, D21 | Extend existing controls and readers | M2 | Compatibility, leak checks, multiple evidence sets and nonzero error exits |
+| [`eval/`](../eval/) `run_eval`, `compare`, reports and datasets | Existing commands and fixtures. Add typed labels in `eval/benchmark.py`, capture/replay in `eval/manifest.py`, and shared run/review summaries in `eval/metrics.py` | D01–D03, D21, D23 | Extend existing controls and readers | M2 | Compatibility, leak checks, multiple evidence sets and nonzero error exits |
 | [`app/locking.py`](../app/locking.py), [`app/main.py`](../app/main.py), [`app/workbench.py`](../app/workbench.py), [`scripts/`](../scripts/), [`web/`](../web/) | Same | D18–D20, D22 | Retain entry points and process boundaries | M1, M6 | Lease and job tests, CLI wheel and frontend checks |
 
 ## Module ownership and contracts
