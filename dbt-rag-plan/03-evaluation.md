@@ -83,3 +83,43 @@ Revert additive report/loader changes without replacing legacy data or runner in
 ## Required completion report
 
 Record manifest versions and checks, case counts by group and slice, coverage and leakage audit, independent reviewer agreement and adjudications, exact commands, metrics with denominators/uncertainty, pending live checks, freeze digests, rollback point and next milestone.
+
+### M2 implementation checkpoint
+
+D02 and the automated parts of D03 and D21 are implemented. The version 1 benchmark schema and version 1 run manifest are additive to the version 2 comparison report. The CLI keeps the historical four arms, review labels, raw report and renderer and adds source audit, blinded claim review and exact replay checks. D23 records the separation of manifest and shared metrics into evaluator modules in the [target structure](02a-target-structure.md#m2-evaluation-module-decision). No serving code, baseline dataset, package lock, or deployment behavior changed.
+
+The [evaluation runbook](../eval/AGENTS.md#versioned-passage-benchmark) covers the workflow and required commands. A versioned gold control uses the first entirely resolved acceptable evidence set in label order. Retrieval and packed coverage count a set as complete only when all its spans appear. Pure retrieval metrics exclude questions with no complete indexed set and expose those misses separately. Group bootstrap intervals are reported for complete paired review data with at least eight independent groups. A recorded `no_context` is separate from evidence-based `insufficient_context` in the new metrics. Unavailable branch-level scores, split stage timings, fallback instrumentation and accelerator memory remain nullable pending the owning milestones.
+
+| Draft split | Questions | Distinct groups | Source spans resolved and indexed on the pinned corpus | Independently approved |
+|---|---:|---:|---:|---:|
+| Development | 50 | 45 | 50/50 | 0 |
+| Validation | 25 | 20 | 21/21 | 0 |
+| Protected test | Pending custodian | — | — | — |
+
+The question counts include five private-information cases and two out-of-domain cases. The source/index check used the full corrected `46d8d465c12b0a14413b755dca41e57e0f78f4d5` corpus with SHA-256 `274ce96ff10c9bae3f6447c4c04429b9249ae623e7afa26cf040757751b1a4b0`. The two draft digests are `c61e2abf76bf02fbd98e5a90594962c1d6bf4ffeb721bc0bf7ce0f305c39f6e4` and `1467c4931c5fcbbe505f6478f02f606f823b119b3603dd3cf3c575b069d0acaa`, respectively. These identify draft inputs and do not freeze either split. Source auditing found no unresolved draft spans or exact cross-split overlap. The development draft intentionally includes a historic `full_refresh` fact for the alternative-evidence check. A paraphrase and rubric overlap audit, independent reviewer agreement, and the final freeze remain pending.
+
+Validation used the repository Ruff, strict mypy and offline pytest checks, the isolated CI smoke command, and `PYTHONHASHSEED=0 python -m eval.compare --offline` for the eight legacy questions and both draft splits on the full pinned corpus. The 332 arm trials completed with zero execution failures. The extractive stub answered all seven new unanswerable cases across all arms. This is a fixed control behavior and provides no evidence of live abstention quality. Independently reviewed answer metrics are pending. The historical reviewed JSON reproduced the renderer's original tables. Its hand-authored notes remain in the original artifact. Ollama identity capture was checked without live inference. Rollback reverts the M2 evaluator and draft label additions as a unit and leaves the historical runners and reports usable.
+
+The committed evaluator at `d90a15c` passed 273 tests. A second offline run using `--replay` reproduced the manifest identity and every recorded retrieval, packed and citation stage ID for the eight historical questions. The run did not re-ingest the archive. Local raw reports and blinded answer review packets are in the ignored `data/comparison/m2-review.H5G7Yd/` directory.
+
+### Independent Astra review
+
+A separate Astra agent reviewed all 75 initial drafts against the pinned source. It passed 47 rows and flagged 28 for revision. Its findings included inaccurate version scope, required claims beyond the question, excerpts that omitted the setting or supporting rule, and three leakage risks. The author applied the corrections, moved the related private Snowflake prompts and custom path questions into their respective single splits, and narrowed the development excerpt that had disclosed a validation answer. The historic `full_refresh` overlap stays in development. All seven abstention cases require private or external information. Astra rechecked all 28 corrected rows and accepted them. Its two passes accepted all 75 revised drafts as AI review.
+
+The revised drafts retain 50 development questions in 43 groups and 25 validation questions in 19 groups. The exact source audit passed, and the isolated offline comparison found all 55 development and 22 validation spans in the pinned index. The revised SHA-256 digests are `6931ec5de398cfaf091780d26c3e8361432b5b9901eec6129d260aea93e83bcf` and `50bfcdae1efb1910e2c34adab4c43368620fb7492639a086ea4ee58eb4a0a6be`, respectively. The per-question model review is in the ignored local report `data/comparison/m2-review.H5G7Yd/astra-label-review.md`. These remain draft digests.
+
+### Review disposition and freeze
+
+On 2026-12-04 the project owner accepted independent Astra review for M2 benchmark labels and chose a local protected handoff for the final test split. The reviewed development and validation inputs matched the exact draft digests above. The only post-review edits to those two sets recorded reviewer identity and approval. The approved labels passed the source and split audit with `--require-reviewed`. This is independent AI label review. The separate requirements for calibrating automated answer judges and evaluating live answers still apply.
+
+| Approved split | Questions | Distinct groups | Indexed spans | SHA-256 |
+|---|---:|---:|---:|---|
+| Development | 50 | 43 | 55 | `162f02f2216d6870600a946c6e9b9f6fbaa79d406f91c506fc37b712fd9b13b7` |
+| Validation | 25 | 19 | 22 | `9ac6d1d76f6ce055111b0fb98f33a16434b4aa16e65658bede58e0f06faee426` |
+| Protected test | 25 | 24 | 30 | `0efdb0f9e6075f2b76b51fbeb9a09306e341afe84c747c33af70d08e35cfb022` |
+
+A separate Astra author prepared the 25 test labels and an independent Astra session approved them after six revisions. The reviewer checked source support and overlap with the development, validation, and historical suites. The project owner holds the test file and its private review outside the repository. The test file is read-only and its digest is frozen. No QA inference or tuning used the test split.
+
+The final source and grouping audit used `eval.compare --audit-datasets` with `--require-reviewed` across all three splits on the pinned corpus. All 100 labels and 107 evidence spans passed. An offline run on only the approved development and validation questions completed 300 arm trials with zero execution failures. The 273 backend tests, Ruff, strict mypy and the isolated offline smoke check passed. The freeze establishes benchmark readiness. Live retrieval and answer performance remain for the later comparisons.
+
+**M2 complete.** M3 can use the development and validation evidence inventory to audit ingestion. Keep the final test split reserved for M6, after the pipeline is frozen. D21 stage instrumentation awaiting M4 and M5 stays explicitly unavailable.
