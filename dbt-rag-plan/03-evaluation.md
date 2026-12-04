@@ -108,4 +108,18 @@ A separate Astra agent reviewed all 75 initial drafts against the pinned source.
 
 The revised drafts retain 50 development questions in 43 groups and 25 validation questions in 19 groups. The exact source audit passed, and the isolated offline comparison found all 55 development and 22 validation spans in the pinned index. The revised SHA-256 digests are `6931ec5de398cfaf091780d26c3e8361432b5b9901eec6129d260aea93e83bcf` and `50bfcdae1efb1910e2c34adab4c43368620fb7492639a086ea4ee58eb4a0a6be`, respectively. The per-question model review is in the ignored local report `data/comparison/m2-review.H5G7Yd/astra-label-review.md`. These remain draft digests.
 
-**Gate remains open.** The Astra review is AI feedback. Human approval and a custodian-supplied protected test split remain pending. D21 stage instrumentation awaiting M4 and M5 stays explicitly unavailable. No candidate promotion or next milestone is implied by these engineering checks.
+### Review disposition and freeze
+
+On 2026-12-04 the project owner accepted independent Astra review for M2 benchmark labels and chose a local protected handoff for the final test split. The reviewed development and validation inputs matched the exact draft digests above. The only post-review edits to those two sets recorded reviewer identity and approval. The approved labels passed the source and split audit with `--require-reviewed`. This is independent AI label review. The separate requirements for calibrating automated answer judges and evaluating live answers still apply.
+
+| Approved split | Questions | Distinct groups | Indexed spans | SHA-256 |
+|---|---:|---:|---:|---|
+| Development | 50 | 43 | 55 | `162f02f2216d6870600a946c6e9b9f6fbaa79d406f91c506fc37b712fd9b13b7` |
+| Validation | 25 | 19 | 22 | `9ac6d1d76f6ce055111b0fb98f33a16434b4aa16e65658bede58e0f06faee426` |
+| Protected test | 25 | 24 | 30 | `0efdb0f9e6075f2b76b51fbeb9a09306e341afe84c747c33af70d08e35cfb022` |
+
+A separate Astra author prepared the 25 test labels and an independent Astra session approved them after six revisions. The reviewer checked source support and overlap with the development, validation, and historical suites. The project owner holds the test file and its private review outside the repository. The test file is read-only and its digest is frozen. No QA inference or tuning used the test split.
+
+The final source and grouping audit used `eval.compare --audit-datasets` with `--require-reviewed` across all three splits on the pinned corpus. All 100 labels and 107 evidence spans passed. An offline run on only the approved development and validation questions completed 300 arm trials with zero execution failures. The 273 backend tests, Ruff, strict mypy and the isolated offline smoke check passed. The freeze establishes benchmark readiness. Live retrieval and answer performance remain for the later comparisons.
+
+**M2 complete.** M3 can use the development and validation evidence inventory to audit ingestion. Keep the final test split reserved for M6, after the pipeline is frozen. D21 stage instrumentation awaiting M4 and M5 stays explicitly unavailable.
