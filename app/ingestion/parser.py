@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+from dataclasses import dataclass
 from pathlib import Path
 
 import frontmatter
@@ -67,6 +69,22 @@ _SNIPPET_IMPORT = re.compile(
     re.MULTILINE,
 )
 _SNIPPET_TAG = re.compile(r"<(\w+)\s*/>")
+_CODE_TOKEN = re.compile(r"\x00CODE(\d+)\x00")
+
+
+@dataclass(slots=True)
+class IncludeOutcome:
+    requested: str
+    target: str
+    ancestry: tuple[str, ...]
+    reason: str
+    start: int | None = None
+    end: int | None = None
+
+
+def _include_path(requested: str) -> str:
+    # dbt MDX includes use a single Markdown escape before a leading underscore.
+    return requested[1:] if requested.startswith(r"\_") else requested
 
 
 def clean_markdown(
@@ -77,8 +95,11 @@ def clean_markdown(
     missing: list[str] | None = None,
     ancestry: tuple[str, ...] = (),
     remaining: list[int] | None = None,
+    outcomes: list[IncludeOutcome] | None = None,
 ) -> str:
     """Strip MDX/JSX scaffolding and normalise whitespace, preserving prose + code."""
+    if "\x00" in raw:
+        raise ValueError("Markdown contains a NUL character")
     # Protect fenced and inline code before applying markup rules to prose.
     code: list[str] = []
     lines = raw.splitlines(keepends=True)
@@ -99,47 +120,98 @@ def clean_markdown(
             parts.append(re.sub(r"(`+)(.*?)\1", protect, line))
     text = "".join(parts)
     text = _JSX_COMMENT_RE.sub("", text)
+    expansions: dict[int, list[IncludeOutcome]] = {}
     if snippet_root is not None:
-        imports = dict(_SNIPPET_IMPORT.findall(text))
+        declarations = _SNIPPET_IMPORT.findall(text)
+        imports = dict(declarations)
         budget = remaining if remaining is not None else [4 * 1024 * 1024]
+        used: set[str] = set()
 
         def expand(match: re.Match[str]) -> str:
-            name = imports.get(match[1])
-            if name is None:
+            alias = match[1]
+            requested = imports.get(alias)
+            if requested is None:
                 return match[0]
+            used.add(alias)
+            name = _include_path(requested)
+            outcome = IncludeOutcome(requested, name, ancestry, "invalid_path")
+            if outcomes is not None:
+                outcomes.append(outcome)
             relative = Path(name)
-            target = snippet_root / relative
-            if (
-                relative.is_absolute()
-                or ".." in relative.parts
-                or relative.suffix not in {".md", ".mdx"}
-                or target.resolve() != snippet_root.parent.resolve() / snippet_root.name / relative
-            ):
+            if relative.is_absolute() or ".." in relative.parts:
                 raise ValueError(f"invalid snippet path: {name}")
-            if name in ancestry or len(ancestry) >= 16:
+            if relative.suffix not in {".md", ".mdx"}:
+                outcome.reason = "unsupported_format"
+                raise ValueError(f"invalid snippet path: {name}")
+            target = snippet_root / relative
+            try:
+                resolved = target.resolve()
+            except RuntimeError as exc:
+                raise ValueError(f"invalid snippet path: {name}") from exc
+            if resolved != snippet_root.parent.resolve() / snippet_root.name / relative:
+                raise ValueError(f"invalid snippet path: {name}")
+            canonical = relative.as_posix()
+            outcome.target = canonical
+            if canonical in ancestry or len(ancestry) >= 16:
+                outcome.reason = "recursive_or_depth_limit"
                 raise ValueError(f"recursive snippet import: {name}")
-            if not target.is_file():
+            try:
+                info = target.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                outcome.reason = "missing_upstream"
                 if missing is not None:
-                    missing.append(name)
+                    missing.append(requested)
                 return ""
-            budget[0] -= target.stat().st_size
+            except OSError:
+                outcome.reason = "unreadable"
+                raise
+            if not stat.S_ISREG(info.st_mode):
+                outcome.reason = "unsupported_target"
+                if missing is not None:
+                    missing.append(requested)
+                return ""
+            budget[0] -= info.st_size
             if budget[0] < 0:
+                outcome.reason = "size_limit"
                 raise ValueError("expanded snippet input exceeds document limit")
             if included is not None:
                 included.add(name)
-            body = clean_markdown(
-                frontmatter.loads(target.read_text()).content,
-                snippet_root=snippet_root,
-                included=included,
-                missing=missing,
-                ancestry=(*ancestry, name),
-                remaining=budget,
-            )
+            nested: list[IncludeOutcome] | None = [] if outcomes is not None else None
+            outcome.reason = "failed"
+            try:
+                body = clean_markdown(
+                    frontmatter.loads(target.read_text()).content,
+                    snippet_root=snippet_root,
+                    included=included,
+                    missing=missing,
+                    ancestry=(*ancestry, canonical),
+                    remaining=budget,
+                    outcomes=nested,
+                )
+            finally:
+                if outcomes is not None and nested is not None:
+                    outcomes.extend(nested)
+            outcome.reason = "expanded" if body else "empty_target"
             # Protect the expanded Markdown from a second cleaning pass.
+            if nested is not None:
+                outcome.start, outcome.end = 0, len(body)
+                expansions[len(code)] = [outcome, *nested]
             code.append(body)
             return f"\x00CODE{len(code) - 1}\x00"
 
         text = _SNIPPET_TAG.sub(expand, text)
+        if outcomes is not None:
+            final_import = {alias: i for i, (alias, _) in enumerate(declarations)}
+            outcomes.extend(
+                IncludeOutcome(
+                    name,
+                    _include_path(name),
+                    ancestry,
+                    "shadowed_import" if i != final_import[alias] else "unused_import",
+                )
+                for i, (alias, name) in enumerate(declarations)
+                if i != final_import[alias] or alias not in used
+            )
     text = _IMPORT_RE.sub("", text)
     text = _ADMONITION_RE.sub("", text)
     text = _JSX_TAG_RE.sub("", text)
@@ -147,7 +219,20 @@ def clean_markdown(
     text = _decode_entities(text)
     text = "\n".join(line.rstrip() for line in text.splitlines())
     text = _MULTI_NL_RE.sub("\n\n", text).strip()
-    return re.sub(r"\x00CODE(\d+)\x00", lambda m: code[int(m.group(1))], text)
+    drift = 0
+
+    def restore(match: re.Match[str]) -> str:
+        nonlocal drift
+        index = int(match[1])
+        for outcome in expansions.get(index, ()):
+            if outcome.start is not None and outcome.end is not None:
+                offset = match.start() + drift
+                outcome.start += offset
+                outcome.end += offset
+        drift += len(code[index]) - len(match[0])
+        return code[index]
+
+    return _CODE_TOKEN.sub(restore, text)
 
 
 def _slug_from_path(rel_path: str) -> str:
@@ -161,7 +246,11 @@ def _hash(text: str) -> str:
 
 
 def parse_file(
-    path: Path, root: Path, *, unresolved: list[str] | None = None
+    path: Path,
+    root: Path,
+    *,
+    unresolved: list[str] | None = None,
+    outcomes: list[IncludeOutcome] | None = None,
 ) -> ParsedDocument | None:
     """Parse a single doc file.
 
@@ -182,7 +271,7 @@ def parse_file(
     included: set[str] = set()
     missing: list[str] = unresolved if unresolved is not None else []
     cleaned = clean_markdown(
-        body, snippet_root=root / ".snippets", included=included, missing=missing
+        body, snippet_root=root / ".snippets", included=included, missing=missing, outcomes=outcomes
     )
     if not cleaned.strip():
         return None

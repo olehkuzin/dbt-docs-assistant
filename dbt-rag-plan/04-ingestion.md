@@ -74,3 +74,83 @@ Keep prior corpus/config/index pointer and remote generation available. Switch t
 ## Required completion report
 
 Record corpus revision/digest, audit command and manifest, source/index counts, six include dispositions, required-span coverage, changed fingerprints, exact tests, before/after comparison, rollback generation, and open uncertainties.
+
+## Completion report
+
+### Coverage and publication
+
+D04 adds per-include diagnostics and a read-only `eval.compare --audit-ingestion` gate. The audit checks the candidate's generation, document records, retained payloads, and exact evidence spans against the pinned source. Per-inclusion offsets are computed from the source when auditing. D05 and D18 retain the existing chunker, archive format, fingerprint contract and transaction.
+
+| Control | Discovered | Parsed | Empty | Stored chunks | Exact duplicates dropped | Required spans indexed |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline hash archive | 1,212 | 1,207 | 5 | 14,214 | 98 | Historical control |
+| Full hash candidate | 1,212 | 1,207 | 5 | 14,220 | 98 | 83 / 83 |
+| Incremental hash upgrade | 1,212 | 1,207 | 5 | 14,220 | 98 across the archive | 83 / 83 |
+| Unchanged hash repeat | 1,212 | 1,207 | 5 | 14,220 | 98 across the archive | 83 / 83 |
+
+The corpus contains 276 snippet files at `46d8d465c12b0a14413b755dca41e57e0f78f4d5` with SHA-256 `274ce96ff10c9bae3f6447c4c04429b9249ae623e7afa26cf040757751b1a4b0`. The 83 required spans comprise 77 across the approved development and validation labels and six from the historical regression. The predicate rule resolves to `.snippets/_incremental-predicates.md`, parent heading `About incremental_predicates`, cleaned offsets 5374–5485, and chunk `0ba81359c1914d2b76d675bf`.
+
+The incremental upgrade replaced 32 chunks on `docs/build/semantic-models.md` with 38 and kept 14,182 other payloads identical. It embedded 38 vectors. The unchanged repeat skipped all 1,207 nonempty documents, embedded zero vectors, and retained generation `adcca9f262fd4de79ad5c2ca28874683`. The hash ingestion fingerprint remained `00f56461551880dec9772d715b6f70097804f8b0a9a91b2a93a8e71dc7f1505a`. The audit manifest additionally records the parser and chunker digests, corpus digest, effective and archived fingerprints, and archive and dataset digests.
+
+| Historical unresolved reference | Disposition at the pinned revision |
+|---|---|
+| `\_sl-course.md` in `docs/build/semantic-models.md` | Expanded `_sl-course.md` at cleaned offsets 1789–2477 |
+| `\_sl-measures-parameters.md` in the same page | Expanded `_sl-measures-parameters.md` at 22416–24344 |
+| `\_metrics-dependencies.md` in the same page | Expanded `_metrics-dependencies.md` at 25165–27406 |
+| `_mcp-tools-from-readme.md` | Absent upstream, documented outside the release evidence pack |
+| `_functions-table-bigquery.md` | Absent upstream, documented outside the release evidence pack |
+| `_functions-table-snowflake.md` | Absent upstream, documented outside the release evidence pack |
+
+The full inventory reported 543 nonempty expansions, 207 unused imports, one empty target and three absent targets. The documented exceptions match the three absent targets exactly. Spot checks traced the predicate SQL, its parent heading, semantic-model Markdown table rows, and the incremental models admonition body into kept chunks. The existing cleaner retains some titled admonition marker lines, including `:::tip Optimizing your incremental model`. The body survives that markup fidelity gap.
+
+### Reproduction and checks
+
+The reports and indexes are local scratch artifacts under `data/comparison/m3-ingestion/`. `before/heldout.json` is the pre-fix hash comparison. `after/audit-full.json`, `upgrade/audit.json` and `after/audit-incremental.json` contain the full, upgrade and unchanged manifests. The gate rejected the pre-fix archive on a manifest and payload mismatch for `docs/build/semantic-models.md` and returned exit 1. Its diagnostics are in `before/audit-rejected.json`. The prior hash generation `cca61b84d24147e6b8d8f7fb48571433` remains in `before/fake` for rollback. The original Ollama generation `5c3b1b7b0daa4a74a3a44160dcf79011` remains in `data/comparison/m0.osAnoi/index/ollama` with SHA-256 `54a3409c9582ee8e46a3280a032e4545daedd93706eda32080b82436ce04866b`.
+
+```bash
+m3_dir=data/comparison/m3-ingestion
+m3_corpus="$m3_dir/corpus"
+PYTHONHASHSEED=0 .venv/bin/python -m eval.compare --offline \
+  --corpus "$m3_corpus" --dataset eval/heldout.jsonl \
+  --workdir "$m3_dir/upgrade" --out "$m3_dir/upgrade/heldout.json"
+.venv/bin/python -m eval.compare --offline --corpus "$m3_corpus" \
+  --workdir "$m3_dir/upgrade" --previous-index "$m3_dir/before/fake" \
+  --audit-ingestion eval/benchmark_dev.jsonl eval/benchmark_validation.jsonl eval/heldout.jsonl \
+  --include-gaps eval/ingestion_gaps.json --out "$m3_dir/upgrade/audit.json"
+for m3_split in benchmark_dev benchmark_validation; do
+  PYTHONHASHSEED=0 .venv/bin/python -m eval.compare --offline --require-reviewed \
+    --corpus "$m3_corpus" --dataset "eval/$m3_split.jsonl" \
+    --workdir "$m3_dir/after" --out "$m3_dir/after/$m3_split.json"
+done
+```
+
+The offline candidate matched the pre-fix historical run and the M2-approved development and validation runs on per-arm ranked and packed evidence totals and trial status. One development question (`resource-configs-alias`) changed its top-five list in the lexical reranking arm. The other 331 arm rankings were identical at that cutoff. Hybrid, BM25 and Hybrid with lexical reranking cited the predicate in both hash archives. The hash dense arm missed it in both. These deterministic runs verify pipeline behavior. The full backend suite passed 281 tests with `PYTEST_ADDOPTS= .venv/bin/pytest -o addopts= -q`. `make lint`, `make typecheck`, `.venv/bin/ruff format --check .` and the isolated offline smoke check passed. The smoke check returned hit@5 of 1.0 in all six configurations. Regression coverage exercises escaped and nested imports, wrong-source evidence, deduplication at the labeled heading, empty and zero-kept pages, pruned and unchanged documents, and audit failure with both archives preserved. The existing transaction suite covers unreadable documents, truncated migration, provider failure, cross-process locks, concurrent snapshots and mocked Qdrant publication.
+
+### Local Ollama candidate
+
+The full build published 14,220 chunks with zero failed documents. The repeat skipped all 1,207 nonempty documents and embedded zero vectors. The read-only audit passed 83 of 83 required spans on generation `61a4ad6781a84678915aac45e96a883f`, archive SHA-256 `0b7e615ac5ccfd5a3a5d8329d5a26f6a8662053f456ebcd5e153e35a41a91fd4`. Its ingestion fingerprint `bdcbebeb90a2b096cc34191d0f68dfb0ef7d2bc52b45293e2bf98a13cb4a9ebe` matches the prior live archive's settings. The full build took about 18 minutes on this machine. The runtime, model and effective comparison settings are recorded in the live comparison manifest.
+
+```bash
+PYTHONHASHSEED=0 RAG_VECTOR_STORE=local .venv/bin/python -m eval.compare \
+  --corpus data/comparison/m0.osAnoi/corpus --dataset eval/heldout.jsonl \
+  --workdir "$m3_dir/live-after" --out "$m3_dir/live-after/heldout.json"
+RAG_VECTOR_STORE=local .venv/bin/python -m eval.compare --corpus "$m3_corpus" \
+  --workdir "$m3_dir/live-after" --previous-index "$m3_dir/live-after/ollama-before-incremental" \
+  --audit-ingestion eval/benchmark_dev.jsonl eval/benchmark_validation.jsonl eval/heldout.jsonl \
+  --include-gaps eval/ingestion_gaps.json --out "$m3_dir/live-after/audit.json"
+```
+
+The `live-after/ollama-before-incremental` snapshot was taken before rerunning `scripts.ingest_cli ingest` with explicit Ollama embedding and chat settings and the published candidate index path. `live-after/ingest-incremental.json` records its actual statistics. Publication took place in scratch with the prior configuration and generation available for rollback.
+
+| Arm | Supported / 6 | Incorrect | Unsupported | Missed | Appropriate abstentions / 2 |
+|---|---:|---:|---:|---:|---:|
+| Hybrid | 6 | 0 | 0 | 0 | 2 |
+| Dense | 6 | 0 | 0 | 0 | 2 |
+| BM25 | 5 | 1 | 0 | 0 | 2 |
+| Hybrid + lexical reranking | 3 | 0 | 2 | 1 | 2 |
+
+The candidate matched the reviewed M0 planning repeat on all outcome counts. All four arms cited the predicate rule and produced a supported answer. All six gold-context answers were supported. There were zero execution errors. The review carried forward exact matches of answer, status and cited excerpts and checked nine changed responses against their citations. The BM25 freshness response still narrowed the selector to one table. Lexical reranking still missed freshness and made unsupported additional claims on clean and backfill.
+
+The run used Ollama 0.40.18 with the M0 chat and embedding model digests, the same prompt and per-arm settings, and the historical eight-question dataset. The local configuration ran the lexical reranking arm first, and chat loaded on the first request. The small sample and different order and warm state limit latency comparisons. The raw comparison, machine-readable reviews and rendered table are in `live-after/heldout.json`, `live-after/heldout-reviewed.json` and `live-after/heldout-reviewed.md`.
+
+**M3 complete.** The isolated Ollama archive is eligible as M4's audited index. The three missing upstream snippet targets and titled-admonition markup gap remain recorded. The protected final split stays reserved for M6.

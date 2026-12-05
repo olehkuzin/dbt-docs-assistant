@@ -185,6 +185,8 @@ dbt-docs-assistant/ [M]
 │   ├── benchmark_validation.jsonl [N]
 │   ├── benchmark_test.jsonl [N, maintainer-controlled artifact]
 │   ├── compare.py [M]
+│   ├── ingestion.py [N, D04 candidate archive audit]
+│   ├── ingestion_gaps.json [N, D04 pinned missing include dispositions]
 │   ├── manifest.py [N, D02 capture and replay validation]
 │   ├── metrics.py [N, D23 M2 comparison and review summaries]
 │   ├── run_eval.py [R]
@@ -239,6 +241,7 @@ D02 and D23 scope two evaluator-only modules. Capture and exact replay validatio
 | [`app/observability/`](../app/observability/) `TraceRecord`, `Tracer` | Same. Extend bounded default-redacted diagnostics | D21 | Measurements share current operational contract | M2, M4–M6 | Redaction, missing metrics, retention and failure isolation |
 | [`app/api/`](../app/api/) schemas, routes, middleware and workbench routes | Same | D19–D20, D22 | Stable API mounts and workbench integration | M1, M6 | Route/auth/alias parity and web types |
 | [`eval/`](../eval/) `run_eval`, `compare`, reports and datasets | Existing commands and fixtures. Add typed labels in `eval/benchmark.py`, capture/replay in `eval/manifest.py`, and shared run/review summaries in `eval/metrics.py` | D01–D03, D21, D23 | Extend existing controls and readers | M2 | Compatibility, leak checks, multiple evidence sets and nonzero error exits |
+| [`eval/ingestion.py`](../eval/ingestion.py), [`eval/ingestion_gaps.json`](../eval/ingestion_gaps.json) | Read-only corpus inventory and archive coverage audit through `eval.compare --audit-ingestion` | D04 | Reuse parsing, chunk quality checks and the versioned label resolver | M3 | Reconcile source and archive, prove exact include origins and reject missing required spans |
 | [`app/locking.py`](../app/locking.py), [`app/main.py`](../app/main.py), [`app/workbench.py`](../app/workbench.py), [`scripts/`](../scripts/), [`web/`](../web/) | Same | D18–D20, D22 | Retain entry points and process boundaries | M1, M6 | Lease and job tests, CLI wheel and frontend checks |
 
 ## Module ownership and contracts

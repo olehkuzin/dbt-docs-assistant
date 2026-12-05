@@ -1,0 +1,20 @@
+{
+  "revision": "46d8d465c12b0a14413b755dca41e57e0f78f4d5",
+  "missing_includes": [
+    {
+      "page": "docs/dbt-ai/mcp-available-tools.md",
+      "target": "_mcp-tools-from-readme.md",
+      "disposition": "Absent at the pinned revision. The missing MCP tools table is outside the release evidence pack."
+    },
+    {
+      "page": "reference/resource-configs/bigquery-function-support.md",
+      "target": "_functions-table-bigquery.md",
+      "disposition": "Absent at the pinned revision. The missing BigQuery function table is outside the release evidence pack."
+    },
+    {
+      "page": "reference/resource-configs/snowflake-function-support.md",
+      "target": "_functions-table-snowflake.md",
+      "disposition": "Absent at the pinned revision. The missing Snowflake function table is outside the release evidence pack."
+    }
+  ]
+}

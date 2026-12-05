@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Self
 
 from app.ingestion.chunker import _split_sections
-from app.ingestion.parser import parse_file
+from app.ingestion.parser import IncludeOutcome, parse_file
 from app.models import Chunk, ParsedDocument
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
@@ -224,17 +224,45 @@ def corpus_revision(corpus: Path) -> str | None:
     source = corpus / ".source.json"
     if not source.exists():
         return None
-    revision = json.loads(source.read_text(encoding="utf-8")).get("revision")
+    metadata = json.loads(source.read_text(encoding="utf-8"))
+    revision = metadata.get("revision") if isinstance(metadata, dict) else None
     return revision if isinstance(revision, str) else None
+
+
+def _span_origin(
+    page: str, includes: Sequence[IncludeOutcome], start: int, end: int
+) -> tuple[str | None, list[IncludeOutcome]]:
+    overlapping = [
+        include
+        for include in includes
+        if include.start is not None
+        and include.end is not None
+        and max(start, include.start) < min(end, include.end)
+    ]
+    deepest = max(overlapping, key=lambda include: len(include.ancestry), default=None)
+    if deepest is None:
+        return page, overlapping
+    if (
+        deepest.start is not None
+        and deepest.end is not None
+        and deepest.start <= start < end <= deepest.end
+    ):
+        return f".snippets/{deepest.target}", overlapping
+    # A passage can span both the parent and one or more includes.
+    return None, overlapping
 
 
 class EvidenceResolver:
     """Resolve labels independently of ranks and reuse parsed pages across questions."""
 
-    def __init__(self, corpus: Path, chunks: Collection[Chunk] = ()) -> None:
+    def __init__(
+        self, corpus: Path, chunks: Collection[Chunk] = (), *, track_origins: bool = False
+    ) -> None:
         self.corpus = corpus
         self.revision = corpus_revision(corpus)
         self.docs: dict[str, ParsedDocument | None] = {}
+        self.includes: dict[str, list[IncludeOutcome]] = {}
+        self.track_origins = track_origins
         self.chunks_by_path: dict[str, list[Chunk]] = defaultdict(list)
         for chunk in chunks:
             self.chunks_by_path[chunk.doc_path].append(chunk)
@@ -245,7 +273,11 @@ class EvidenceResolver:
     def _parse(self, name: str) -> ParsedDocument | None:
         if name not in self.docs:
             path = confined(self.corpus, name)
-            self.docs[name] = parse_file(path, self.corpus) if path.is_file() else None
+            includes: list[IncludeOutcome] = []
+            self.docs[name] = (
+                parse_file(path, self.corpus, outcomes=includes) if path.is_file() else None
+            )
+            self.includes[name] = includes
         return self.docs[name]
 
     def resolve(self, span: Record) -> Record:
@@ -269,16 +301,6 @@ class EvidenceResolver:
                 ],
             }
 
-        if snippet := span.get("snippet_path"):
-            origin = self._parse(snippet)
-            included = doc.metadata.get("included_snippets", ())
-            if (
-                snippet.removeprefix(".snippets/") not in included
-                or origin is None
-                or quote not in normalized(origin.text)
-            ):
-                return {**resolved, "resolution": "snippet_origin_unresolved"}
-
         # Match with flexible whitespace but retain exact character offsets and source text.
         pattern = r"\s+".join(map(re.escape, quote.split()))
         matches = [match.span() for match in re.finditer(pattern, doc.text)]
@@ -295,12 +317,40 @@ class EvidenceResolver:
                 for start, end in matches
                 if any(left <= start < end <= right for left, right in bounds)
             ]
+        if snippet := span.get("snippet_path"):
+            scoped = [
+                (start, end)
+                for start, end in matches
+                if _span_origin(name, self.includes[name], start, end)[0] == snippet
+            ]
+            if matches and not scoped:
+                return {**resolved, "resolution": "snippet_origin_unresolved"}
+            matches = scoped
         if len(matches) != 1:
             return {**resolved, "resolution": "ambiguous_span" if matches else "span_missing"}
 
         start, end = matches[0]
+        provenance: Record = {}
+        if self.track_origins or snippet:
+            origin, overlapping = _span_origin(name, self.includes[name], start, end)
+            provenance = {
+                "origin": origin,
+                "included_ranges": [
+                    {"path": f".snippets/{i.target}", "start": i.start, "end": i.end}
+                    for i in overlapping
+                ],
+                "resolved_heading": next(
+                    (
+                        list(heading)
+                        for heading, left, body, _ in _split_sections(doc.text)
+                        if left <= start < end <= left + len(body)
+                    ),
+                    None,
+                ),
+            }
         return {
             **resolved,
+            **provenance,
             "parsed": True,
             "resolution": "resolved",
             "source_text": doc.text[start:end],
@@ -309,7 +359,7 @@ class EvidenceResolver:
             "ids": [
                 chunk.chunk_id
                 for chunk in self.chunks_by_path[name]
-                if chunk.char_start <= start < end <= chunk.char_end
+                if 0 <= chunk.char_start <= start < end <= chunk.char_end <= len(doc.text)
                 and chunk.text == doc.text[chunk.char_start : chunk.char_end]
             ],
         }

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from app.config import Settings
 from app.ingestion.chunker import chunk_document
-from app.ingestion.parser import clean_markdown, discover_docs, parse_file
+from app.ingestion.parser import IncludeOutcome, clean_markdown, discover_docs, parse_file
 from app.ingestion.quality import check_chunks
 from app.service import Service
 
@@ -345,3 +345,73 @@ def test_unresolved_snippet_only_page_is_counted(settings) -> None:
         "import Missing from '/snippets/_missing.md';\n\n<Missing />"
     )
     assert Service(settings).ingest().summary()["unresolved_snippets"] == 1
+
+
+def test_escaped_nested_includes_track_exact_occurrences_and_preserve_markdown(
+    tmp_path: Path,
+) -> None:
+    snippets = tmp_path / ".snippets"
+    snippets.mkdir()
+    (snippets / "_table.md").write_text(
+        "import Body from '/snippets/_body.md';\n\n"
+        "| Key | Value |\n| --- | --- |\n| x | y |\n\n<Body />"
+    )
+    body = "Read the admonition body.\n\n```sql\nselect 1\n```"
+    (snippets / "_body.md").write_text(f":::note\n{body}\n:::")
+    page = tmp_path / "models.md"
+    page.write_text(
+        "import Table from '/snippets/\\_table.md';\n"
+        "import Unused from '/snippets/_unused.md';\n\n"
+        "# Models\n\n`<Table />` stays literal.\n\n<Table />\n\n<Table />"
+    )
+    outcomes: list[IncludeOutcome] = []
+    doc = parse_file(page, tmp_path, outcomes=outcomes)
+    assert doc is not None
+    assert doc == parse_file(page, tmp_path)
+    assert doc.metadata["included_snippets"] == ["_body.md", "_table.md"]
+    assert doc.text.count("| x | y |") == doc.text.count(body) == 2
+    assert "`<Table />`" in doc.text
+    assert outcomes[-1].reason == "unused_import"
+    first, nested, second, repeated, _ = outcomes
+    assert first.requested == second.requested == r"\_table.md"
+    assert nested.ancestry == repeated.ancestry == ("_table.md",)
+    assert doc.text[nested.start : nested.end] == doc.text[repeated.start : repeated.end] == body
+    assert all(item.start is not None for item in outcomes[:-1])
+    assert doc.text[first.start : first.end] == doc.text[second.start : second.end]
+    assert first.start != second.start
+
+    missing: list[str] = []
+    assert not clean_markdown(
+        r"import Table from '/snippets/\\_table.md';" + "\n<Table />",
+        snippet_root=snippets,
+        missing=missing,
+    )
+    assert missing == [r"\\_table.md"]
+
+
+@pytest.mark.parametrize(
+    ("target", "reason"),
+    [
+        ("../_outside.md", "invalid_path"),
+        (r"\_alias.md", "invalid_path"),
+        ("_outside.js", "unsupported_format"),
+        (r"\_loop.md", "recursive_or_depth_limit"),
+        (r"\_big.md", "size_limit"),
+    ],
+)
+def test_snippet_normalization_keeps_existing_safety_limits(
+    tmp_path: Path, target: str, reason: str
+) -> None:
+    snippets = tmp_path / ".snippets"
+    snippets.mkdir()
+    outside = tmp_path / "_outside.md"
+    outside.write_text("Outside snippet root.")
+    (snippets / "_alias.md").symlink_to(outside)
+    (snippets / "_loop.md").write_text("import Loop from '/snippets/_loop.md';\n<Loop />")
+    (snippets / "_big.md").write_text("x" * (4 * 1024 * 1024 + 1))
+    page = tmp_path / "models.md"
+    page.write_text(f"import Excerpt from '/snippets/{target}';\n<Excerpt />")
+    outcomes: list[IncludeOutcome] = []
+    with pytest.raises(ValueError):
+        parse_file(page, tmp_path, outcomes=outcomes)
+    assert outcomes[-1].reason == reason
