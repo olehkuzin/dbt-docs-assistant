@@ -83,3 +83,44 @@ Revert context parity extraction independently of changes in budgets or verifica
 ## Required completion report
 
 Record parity fixtures and commands, baseline/candidate config, packed evidence and omission diagnostics, claim and scope errors, reviewer agreement, paired quality and cost metrics, fallbacks, disposition, unverified gates and rollback.
+
+## Completion report
+
+### Packing, parity and budgets
+
+`app/context.py` owns source formatting, greedy packing, contiguous aliases and omission reasons. `app/generation/generator.py` owns prompt framing and re-exports `build_context`. The extraction commit `4d010db` matched the pre-change baseline byte for byte on 15 fake-provider cases across all three prompt variants. The fixture matrix covered original responses, repairs, abstentions, empty context, oversized candidates, SQL and multilingual history. It compared each system and user message, alias mapping through citations, packed IDs, provider output limits, call count and result. The subsequent guard preserved that matrix and added a boundary fixture where the initial rendered UTF-8 prompt fits and the grounded repair does not. That fixture retains `generation_failed` with one model call. Strict repair preserves its separate prompt and 1,024-token output cap. Neither pack nor repair truncates source chunks.
+
+D21 reports packing, generation and repair timing, retrieved and packed counts, duplicate IDs, input bytes, output caps and provider tokens when returned. The guard checks each actual system and user message, including repair instructions and retained history. Tokens reported by Ollama include provider framing. The byte limit and the model's output reservation remain separately observable. Provider template overhead is not attributed to an exact tokenizer count. Operational traces store bounded diagnostics. Full verification artifacts stay local.
+
+### Semantic trial
+
+The trial replays the original question, citation-validated response and exact packed evidence from the reviewed M4 controls. It checks the archive SHA-256 `0b7e615ac5ccfd5a3a5d8329d5a26f6a8662053f456ebcd5e153e35a41a91fd4` and generation `61a4ad6781a84678915aac45e96a883f`. Generator, prompt, source revision and retrieval inputs therefore match M4. Labels do not enter the verifier. Claim boundaries preserve offsets, code/table blocks and strict excerpts. Compound claims within one sentence can remain grouped. The local model pass checks exact evidence aliases and quotes, with a cap of 12 claims and three spans per claim, a 9,000-byte input limit, a 720-token output cap and a three-second deadline. It runs in shadow and the same output drives the experimental retain, trim, partial or abstain policy. The revised whole answer goes through existing citation validation. A verifier failure records degraded fallback and preserves the incumbent response.
+
+The initial `qwen3.6:latest` verifier timed out on all 17 historical answers. On the validation pair, 27 attempts timed out and two answers exceeded the input bounds. A smaller local trial used `qwen3:1.7b` Q4_K_M at digest `8f68893c685c3ddff2aa3fffce2aa60a30bb2da65ca488b61fff134a4d1730e7`. The measured configuration kept the same caps and policy. Ollama reported about 2.02 GiB resident on device in one sample on Apple M3 Max. That sample does not establish a peak. The synthetic warm-up loaded the runner and did not return a completed response within its output cap. [Ollama model artifact](https://ollama.com/library/qwen3:1.7b)
+
+| Smaller verifier | Answered incumbent trials | Valid verdict batches | Invalid or incomplete output | Deadline errors | Input limits | Scorer p50 / p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| Historical, Hybrid/BM25/lexical | 17 | 7 | 9 | 1 | 0 | 1.89 / 3.01 s |
+| Validation, Hybrid/MiniLM | 29 | 9 | 11 | 7 | 2 | 2.08 / 3.01 s |
+
+Using the existing source-reviewed outcomes, the deterministic check flagged the BM25 whole-source freshness error and missed the other two historical answer errors. The model verifier flagged no known historical error and flagged two supported predicate answers. It incorrectly marked the statement about accepting valid SQL without syntax validation as contradicted. The policy retained each predicate answer's core claim and discarded that supported detail. On validation, neither checker flagged the three known answer errors in the replayed arms. The experimental policy made zero validation revisions and introduced zero new abstentions. Aggregate validation answer quality therefore matches the incumbent replies. These are exploratory answer-level checks against prior source reviews. Independent blinded human claim verdicts and population-level claim precision and recall remain unmeasured.
+
+```bash
+m5_dir=data/comparison/m5-context
+m4_dir=data/comparison/m4-retrieval/live
+m5_digest=8f68893c685c3ddff2aa3fffce2aa60a30bb2da65ca488b61fff134a4d1730e7
+.venv/bin/python -m eval.verify --index "$m5_dir/ollama" \
+  --report "$m4_dir/benchmark_validation-reviewed.json" --arm hybrid --arm hybrid_neural \
+  --verifier-model qwen3:1.7b --verifier-digest "$m5_digest" --warmup \
+  --out "$m5_dir/validation-small-verifier.json"
+```
+
+The scratch index is a copy of the M4 Ollama archive. The historical verifier uses `heldout-reviewed.json` with `--arm hybrid --arm bm25 --arm hybrid_rerank`. The same-model control omits the alternate verifier flags. Raw artifacts and the reviewed flag comparison are under `data/comparison/m5-context/`. The protected final split stays reserved for M6.
+
+The 44-unit historical claim audit found five material errors in the prior source reviews. The model caught zero and both of its flags were false positives. Claim precision and recall on this exploratory sample were 0/2 and 0/5. A shuffled claim review packet with exact citation excerpts and a separate key is available in the scratch directory. That packet has no human labels yet.
+
+### Regression and disposition
+
+The post-guard `eval.compare` repeat used the SHA-pinned scratch archive with `RAG_ENABLE_RERANK=false RAG_VECTOR_STORE=local PYTHONHASHSEED=0`, `--dataset eval/heldout.jsonl` and `--reuse-archive-sha256`. All four live arms cited the predicate rule and abstained on both private questions. Reviewed outcomes matched M4's counts. Hybrid and Dense each supported six answers, BM25 supported five, and lexical reranking supported three. All six gold answers were supported. No live arm execution failed. The 32 arm trials used 32 generation calls. The largest initial serialized prompt was 8,040 bytes and the largest reported prompt token count was 1,934. Deterministic before-and-after comparison also retained all 32 answers, citations and stage IDs. The 308 backend tests, Ruff, mypy, format checks and offline smoke evaluation passed. Graphify was refreshed and resolved the generator's new `pack_context` call.
+
+**M5 complete.** Reject experimental enforcement under D24 based on invalid verdict batches, latency and false positives. D26 remains conditional. For M6, freeze the audited M3 archive, the M4 Hybrid retrieval configuration, the bounded M5 byte packer and citation-validated generation. The original prompt/retrieval controls and parity-only extraction commit support rollback. The verifier is an evaluation command excluded from the serving path.
