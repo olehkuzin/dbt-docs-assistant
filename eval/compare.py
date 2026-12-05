@@ -36,6 +36,7 @@ from eval.benchmark import (
     read_review,
     stable_digest,
 )
+from eval.ingestion import audit_ingestion
 from eval.manifest import (
     archive_embedding_pin,
     file_sha256,
@@ -477,12 +478,39 @@ def main() -> None:
     parser.add_argument(
         "--audit-datasets", type=Path, nargs="+", help="check labels without inference"
     )
+    parser.add_argument(
+        "--audit-ingestion",
+        type=Path,
+        nargs="+",
+        metavar="DATASET",
+        help="verify release evidence and inventory against a published scratch index",
+    )
+    parser.add_argument(
+        "--previous-index", type=Path, help="prior archive directory for ingestion audit"
+    )
+    parser.add_argument(
+        "--include-gaps", type=Path, help="pinned missing-include dispositions for ingestion audit"
+    )
     parser.add_argument("--require-reviewed", action="store_true")
     parser.add_argument("--blind-review", type=Path, help="export a blinded packet from a report")
     parser.add_argument("--apply-review", type=Path, help="import packet reviews with --render")
     parser.add_argument("--review-key", type=Path, help="private arm mapping for --apply-review")
     args = parser.parse_args()
     try:
+        if args.audit_ingestion:
+            if (
+                args.audit_datasets
+                or args.blind_review
+                or args.render
+                or args.replay
+                or args.apply_review
+                or args.review_key
+            ):
+                raise ValueError("ingestion audit is a standalone mode")
+            run_ingestion_audit(args)
+            return
+        if args.previous_index or args.include_gaps:
+            raise ValueError("--previous-index and --include-gaps require --audit-ingestion")
         if args.audit_datasets:
             audit = audit_datasets(
                 args.audit_datasets, args.corpus, require_reviewed=args.require_reviewed
@@ -538,7 +566,7 @@ def main() -> None:
         parser.error(str(exc))
 
 
-def run_comparison(args: argparse.Namespace, cases: list[Record]) -> None:
+def scratch_settings(args: argparse.Namespace) -> Settings:
     provider = "fake" if args.offline else "ollama"
     if args.offline:
         settings = eval_settings(
@@ -557,7 +585,7 @@ def run_comparison(args: argparse.Namespace, cases: list[Record]) -> None:
             ollama_url="http://127.0.0.1:11434",
         )
     scratch = (args.workdir / provider).resolve()
-    active = settings.index_dir.resolve()
+    active = Settings().index_dir.resolve() if args.offline else settings.index_dir.resolve()
     corpus = settings.corpus_dir.resolve()
     if scratch.is_relative_to(active) or active.is_relative_to(scratch):
         raise ValueError("comparison workdir must be separate from the configured serving index")
@@ -565,7 +593,39 @@ def run_comparison(args: argparse.Namespace, cases: list[Record]) -> None:
         raise ValueError("comparison workdir must be separate from the corpus")
     if settings.vector_store != "local":
         raise ValueError("set RAG_VECTOR_STORE=local to run on an isolated comparison index")
-    settings = settings.model_copy(update={"index_dir": scratch})
+    return settings.model_copy(update={"index_dir": scratch})
+
+
+def run_ingestion_audit(args: argparse.Namespace) -> None:
+    settings = scratch_settings(args)
+    if args.out:
+        out = args.out.resolve()
+        inputs = [*args.audit_ingestion, *([args.include_gaps] if args.include_gaps else [])]
+        archives = [settings.index_dir, Settings().index_dir.resolve()]
+        if args.previous_index:
+            archives.append(args.previous_index.resolve())
+        if any(out == path.resolve() for path in inputs) or any(
+            out.is_relative_to(path) for path in [settings.corpus_dir.resolve(), *archives]
+        ):
+            raise ValueError("ingestion audit output must be separate from input data and indexes")
+    report = audit_ingestion(
+        settings,
+        args.audit_ingestion,
+        previous_dir=args.previous_index,
+        gaps_path=args.include_gaps,
+    )
+    if args.out:
+        _write_json(args.out, report)
+        print(json.dumps({"passed": report["passed"], "counts": report["counts"]}, indent=2))
+    else:
+        print(json.dumps(report, indent=2))
+    if not report["passed"]:
+        raise SystemExit(1)
+
+
+def run_comparison(args: argparse.Namespace, cases: list[Record]) -> None:
+    settings = scratch_settings(args)
+    scratch = settings.index_dir
     with process_lock(scratch.with_name(scratch.name + ".comparison.lock")):
         report = compare_snapshot(settings, args, cases)
     _write_json(args.out, report)
