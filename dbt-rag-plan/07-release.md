@@ -73,3 +73,17 @@ Restore the prior validated code, effective settings, provider/model, corpus and
 ## Required completion report
 
 List exact commands and observed results, split and manifest digests, frozen choices, per-arm metrics, outcomes, costs and errors, critical checks, blocked checks, rollback rehearsal and release decision.
+
+## Candidate freeze
+
+The release candidate is the application and locked dependencies at `e4e86d2`. This freeze adds documentation to that code. Selected serving behavior is grounded, citation-validated Hybrid with equal-weight RRF at `k=60`, 20 candidates per branch, 20 candidates for the lexical control, and five final chunks. Run four distinct arms. The selected Hybrid arm is already a control. Neural scoring and semantic enforcement remain experimental under D25 and D24. The whole-block UTF-8 packer and all repairs share a 12,000-byte input budget. The generation output limit is 4,096 tokens, with one repair allowed. Strict recovery reserves up to 1,024 output tokens. Comparison uses `PYTHONHASHSEED=0`, round-robin arms starting at Hybrid, Ollama temperature zero, and thinking disabled. The provider has no pinned decoding seed.
+
+| Frozen artifact | Identity |
+|---|---|
+| dbt source | Revision `46d8d465c12b0a14413b755dca41e57e0f78f4d5`, corpus SHA-256 `274ce96ff10c9bae3f6447c4c04429b9249ae623e7afa26cf040757751b1a4b0` |
+| Audited local index | Generation `61a4ad6781a84678915aac45e96a883f`, SHA-256 `0b7e615ac5ccfd5a3a5d8329d5a26f6a8662053f456ebcd5e153e35a41a91fd4`, ingestion fingerprint `bdcbebeb90a2b096cc34191d0f68dfb0ef7d2bc52b45293e2bf98a13cb4a9ebe` |
+| Local models | Ollama 0.40.18, chat `qwen3.6:latest` digest `07d35212591fc27746f0a317c975a6d68754fb38e9053d82e25f06057af28522`, embeddings `qwen3-embedding:0.6b` digest `ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d`, 1,024 dimensions |
+| Development and validation | SHA-256 `162f02f2216d6870600a946c6e9b9f6fbaa79d406f91c506fc37b712fd9b13b7` and `9ac6d1d76f6ce055111b0fb98f33a16434b4aa16e65658bede58e0f06faee426` |
+| Custodian handoff | M2 protected test SHA-256 `0efdb0f9e6075f2b76b51fbeb9a09306e341afe84c747c33af70d08e35cfb022` |
+
+Preflight repeated both known M4 validation failures on the exact candidate archive. Hybrid returned a provider error for `project-configs-asset-paths` and `generation_failed` with `citation_uncovered` for `manifest-run-results`. Results reproduced the M4 behavior on the same development-independent validation cases. Preserve those statuses in the baseline and count execution failures separately from abstention. The selected pipeline retains the incumbent under the approved gates. A critical regression in final evaluation or any reproducible failure increase triggers a hold. The protected split is for one round with no tuning on those cases. Keep question-level outputs, exact responses and blinded review material in the private handoff area.
