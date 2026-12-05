@@ -42,6 +42,7 @@ class TraceRecord:
     timestamp: float = field(default_factory=time.time)
     cost_scope: str = "unavailable_use_provider_billing"
     retrieval_diagnostics: dict[str, Any] = field(default_factory=dict)
+    generation_diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

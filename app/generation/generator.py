@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -74,6 +75,23 @@ class Citation:
 
 
 @dataclass(slots=True)
+class GenerationDiagnostics:
+    retrieved: int = 0
+    packed: int = 0
+    omitted_for_budget: int = 0
+    duplicate_ids: int = 0
+    input_bytes: int = 0
+    packing_ms: float = 0.0
+    generation_ms: float | None = None
+    repair_ms: float | None = None
+    calls: int = 0
+    output_limit: int | None = None
+    repair_input_bytes: int | None = None
+    repair_output_limit: int | None = None
+    repair_skipped: str | None = None
+
+
+@dataclass(slots=True)
 class GenerationResult:
     answer: str
     found: bool
@@ -86,6 +104,7 @@ class GenerationResult:
     parse_error: str | None = None
     no_context: bool = False
     packed_ids: tuple[str, ...] = ()
+    diagnostics: GenerationDiagnostics = field(default_factory=GenerationDiagnostics)
 
     @property
     def status(
@@ -364,43 +383,67 @@ class Generator:
         history: list[tuple[str, str]] | None = None,
     ) -> GenerationResult:
         variant = variant or self.settings.prompt_variant
+        started = time.perf_counter()
         packed = pack_context(
             chunks,
             self.settings.max_context_tokens,
             lambda selected: build_prompt(question, selected, variant, history),
         )
-        if not packed.chunks:
-            return GenerationResult(answer="", found=False, prompt_variant=variant, no_context=True)
-        system, user, lookup = packed.system, packed.user, packed.lookup
-        raw, in_tok, out_tok = self.llm.complete(
-            system=system, user=user, max_tokens=max_tokens or self.settings.llm_max_tokens
+        output_limit = max_tokens or self.settings.llm_max_tokens
+        diagnostics = GenerationDiagnostics(
+            retrieved=len(chunks),
+            packed=len(packed.chunks),
+            omitted_for_budget=len(packed.omissions),
+            duplicate_ids=len(packed.chunks) - len(set(packed.packed_ids)),
+            input_bytes=packed.input_bytes,
+            packing_ms=(time.perf_counter() - started) * 1000,
+            output_limit=output_limit,
         )
+        if not packed.chunks:
+            return GenerationResult(
+                answer="",
+                found=False,
+                prompt_variant=variant,
+                no_context=True,
+                diagnostics=diagnostics,
+            )
+        system, user, lookup = packed.system, packed.user, packed.lookup
+        started = time.perf_counter()
+        diagnostics.calls = 1
+        raw, in_tok, out_tok = self.llm.complete(system=system, user=user, max_tokens=output_limit)
+        diagnostics.generation_ms = (time.perf_counter() - started) * 1000
         result, _ = parse_response(raw, lookup, variant)
+        repair_raw = None
         if (
-            variant == "grounded"
+            variant in {"grounded", "strict"}
             and result.parse_error
             and self.settings.generation_repair_attempts
         ):
-            # Retry the same task in the requested language; do not substitute English excerpts.
-            repair_raw, repair_in, repair_out = self.llm.complete(
-                system=system + "\nYour previous response failed validation. Return valid JSON "
-                "with a nonempty answer and known source citations, or an honest abstention.",
-                user=user,
-                max_tokens=max_tokens or self.settings.llm_max_tokens,
+            repair_system = (
+                SELECTION_SYSTEM
+                if variant == "strict"
+                else system + "\nYour previous response failed validation. Return valid JSON "
+                "with a nonempty answer and known source citations, or an honest abstention."
             )
-            in_tok += repair_in
-            out_tok += repair_out
+            diagnostics.repair_input_bytes = len((repair_system + user).encode("utf-8"))
+            if diagnostics.repair_input_bytes <= self.settings.max_context_tokens:
+                repair_limit = min(output_limit, 1024) if variant == "strict" else output_limit
+                diagnostics.repair_output_limit = repair_limit
+                diagnostics.calls += 1
+                started = time.perf_counter()
+                repair_raw, repair_in, repair_out = self.llm.complete(
+                    system=repair_system,
+                    user=user,
+                    max_tokens=repair_limit,
+                )
+                diagnostics.repair_ms = (time.perf_counter() - started) * 1000
+                in_tok += repair_in
+                out_tok += repair_out
+            else:
+                diagnostics.repair_skipped = "byte_budget"
+        if variant == "grounded" and repair_raw is not None:
             result, _ = parse_response(repair_raw, lookup, variant)
-        if variant == "strict" and result.parse_error and self.settings.generation_repair_attempts:
-            # Repair only formatting/validation failures, never override a genuine abstention.
-            repair_user = user
-            repair_raw, repair_in, repair_out = self.llm.complete(
-                system=SELECTION_SYSTEM,
-                user=repair_user,
-                max_tokens=min(max_tokens or self.settings.llm_max_tokens, 1024),
-            )
-            in_tok += repair_in
-            out_tok += repair_out
+        if variant == "strict" and repair_raw is not None:
             data = _extract_json_object(repair_raw)
             try:
                 selection = _Selection.model_validate(data)
@@ -435,6 +478,7 @@ class Generator:
                             for key in ids
                         ],
                     )
+        result.diagnostics = diagnostics
         result.packed_ids = packed.packed_ids
         result.usage_input_tokens = in_tok
         result.usage_output_tokens = out_tok
