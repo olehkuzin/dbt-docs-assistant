@@ -173,7 +173,26 @@ def trial(
             **dict.fromkeys(("candidates", "rerank_input", "ranked", "packed", "cited")),
             **available,
         }
-        loss = next((name for name, present in checkpoints.items() if present is False), None)
+        # BM25 and Dense are parallel contributors. A branch miss is not a loss
+        # if the other branch keeps the passage in the fused order.
+        loss = next(
+            (
+                name
+                for name in (
+                    "source",
+                    "parsed",
+                    "indexed",
+                    "candidates",
+                    "rerank_input",
+                    "ranked",
+                    "packed",
+                    "cited",
+                )
+                if checkpoints[name] is False
+                and not (name == "rerank_input" and diagnostics["fallbacks"])
+            ),
+            None,
+        )
         coverage.append(
             {
                 **span,

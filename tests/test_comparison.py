@@ -263,3 +263,17 @@ def test_exact_archive_mode_rejects_output_inside_archive(tmp_path, monkeypatch)
         main()
     assert exc.value.code == 2
     assert archive.read_bytes() == original
+
+
+def test_fused_evidence_survives_single_branch_miss(tmp_path, monkeypatch):
+    settings = eval_settings(EVAL_DIR / "smoke_corpus", "fake", "hash").model_copy(
+        update={"index_dir": tmp_path / "index"}
+    )
+    with closing(Service(settings)) as service:
+        service.ingest()
+        monkeypatch.setattr(service.retriever.store, "search", lambda *args, **kwargs: [])
+        report = comparison(service, EVAL_DIR / "smoke_dataset.jsonl")
+    item = report["questions"][0]["arms"]["hybrid"]["evidence"][0]
+    assert item["bm25"] and not item["dense"]
+    assert item["candidates"] and item["cited"]
+    assert item["first_loss"] is None
