@@ -191,3 +191,38 @@ def test_ingestion_audit_explains_dedup_at_the_labeled_heading(settings, tmp_pat
     assert span["resolution"] == "quality_drop"
     assert list(span["quality_drops"].values()) == ["duplicate"]
     assert span["ids"] == []
+
+
+def test_fifth_arm_reports_failed_scoring_and_preserves_four_controls(tmp_path):
+    from app.providers import RerankError
+    from eval.metrics import summarize
+
+    class Unavailable:
+        def __init__(self):
+            self.last_stats = {}
+
+        def rerank(self, query, passages):
+            raise RerankError("worker_unavailable")
+
+    service = Service(
+        eval_settings(EVAL_DIR / "smoke_corpus", "fake", "hash").model_copy(
+            update={"index_dir": tmp_path / "index"}
+        )
+    )
+    with closing(service):
+        service.ingest()
+        base = comparison(service, EVAL_DIR / "smoke_dataset.jsonl")
+        report = comparison(service, EVAL_DIR / "smoke_dataset.jsonl", scorer=Unavailable())
+    assert base["serving_arm"] == report["serving_arm"] == "hybrid"
+    for incumbent, tested in zip(base["questions"], report["questions"], strict=True):
+        for name, arm in incumbent["arms"].items():
+            assert tested["arms"][name]["stage_ids"] == arm["stage_ids"]
+        fallback = tested["arms"]["hybrid_neural"]
+        assert fallback["answer"] == tested["arms"]["hybrid"]["answer"]
+        assert (
+            fallback["stage_ids"]["rerank_input"]
+            == tested["arms"]["hybrid_rerank"]["stage_ids"]["rerank_input"]
+        )
+        assert fallback["diagnostics"]["fallbacks"] == ["worker_unavailable"]
+    metrics = summarize(report)["overall"]["hybrid_neural"]
+    assert metrics["scorer_fallbacks"] == {"worker_unavailable": len(report["questions"])}
