@@ -390,7 +390,7 @@ make eval
 .venv/bin/python -m eval.run_eval --k 5 --min-hit 0.3 --max-errors 0
 ```
 
-There are 261 offline backend tests and 12 React frontend tests. `make test-ui`
+There are 308 offline backend tests and 12 React frontend tests. `make test-ui`
 runs the frontend checks.
 They cover transaction failures, malformed archives,
 process locks, credential boundaries, quota exhaustion, source matching, provenance,
@@ -399,13 +399,15 @@ are also checked from outside the checkout. CI runs a deterministic smoke evalua
 a locked-dependency vulnerability scan, wheel installation, Docker build, and an
 opt-in live Qdrant integration check. The default pytest suite makes no network calls.
 
-Evaluation settings are isolated from dotenv and environment variables. Reports
+The offline evaluation pins its settings independently of dotenv and environment variables. Reports
 record dataset/corpus hashes and settings. `--k` controls actual retrieval and
 context depth. Failed calls count as failures, not abstentions; rejected answers
 score as empty. Errors are serialized and cause a nonzero exit by default. The
 built-in corpus has 19 labeled questions, including five unanswerable questions;
 this is too small for statistical performance claims. The smoke fixture exercises
 CI plumbing, not production relevance quality.
+
+See the [release record](dbt-rag-plan/07-release.md) for the frozen pipeline and the disposition of the local reranker and verifier trials. The [release workflow](docs/development.md#frozen-release-evaluation) covers the protected comparison and rollback drill.
 
 ### Offline results on the local 1208 document corpus
 
