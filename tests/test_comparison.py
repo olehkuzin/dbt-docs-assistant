@@ -136,6 +136,7 @@ def test_ingestion_audit_cli_checks_published_payloads_and_pruned_pages(
         "--out",
         str(report),
     ]
+    monkeypatch.setenv("RAG_LLM_PROVIDER", "invalid-serving-provider")
     monkeypatch.setattr(sys, "argv", command)
     with pytest.raises(SystemExit) as exc:
         main()

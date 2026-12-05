@@ -566,6 +566,14 @@ def main() -> None:
         parser.error(str(exc))
 
 
+def configured_index_dir(fallback: Path) -> Path:
+    try:
+        return Settings().index_dir.resolve()
+    except ValueError:
+        # Offline controls use their own valid settings even if local serving is misconfigured.
+        return fallback.resolve()
+
+
 def scratch_settings(args: argparse.Namespace) -> Settings:
     provider = "fake" if args.offline else "ollama"
     if args.offline:
@@ -585,7 +593,9 @@ def scratch_settings(args: argparse.Namespace) -> Settings:
             ollama_url="http://127.0.0.1:11434",
         )
     scratch = (args.workdir / provider).resolve()
-    active = Settings().index_dir.resolve() if args.offline else settings.index_dir.resolve()
+    active = (
+        configured_index_dir(settings.index_dir) if args.offline else settings.index_dir.resolve()
+    )
     corpus = settings.corpus_dir.resolve()
     if scratch.is_relative_to(active) or active.is_relative_to(scratch):
         raise ValueError("comparison workdir must be separate from the configured serving index")
@@ -601,7 +611,7 @@ def run_ingestion_audit(args: argparse.Namespace) -> None:
     if args.out:
         out = args.out.resolve()
         inputs = [*args.audit_ingestion, *([args.include_gaps] if args.include_gaps else [])]
-        archives = [settings.index_dir, Settings().index_dir.resolve()]
+        archives = [settings.index_dir, configured_index_dir(Path("data/index"))]
         if args.previous_index:
             archives.append(args.previous_index.resolve())
         if any(out == path.resolve() for path in inputs) or any(
