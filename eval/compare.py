@@ -21,7 +21,10 @@ from app.config import Settings
 from app.generation.generator import GenerationResult
 from app.locking import deadline, process_lock
 from app.models import Chunk, ScoredChunk
+from app.providers import RerankError
+from app.reranker import LocalReranker
 from app.retrieval.pipeline import RetrievalConfig
+from app.retrieval.store import LocalVectorStore
 from app.service import Service
 
 from eval.benchmark import (
@@ -83,6 +86,7 @@ def trial(
     case: Record,
     evidence: list[Record],
     chunks: dict[str, Chunk],
+    scorer: LocalReranker | None = None,
 ) -> Record:
     stages: dict[str, list[str]] = {}
     diagnostics: Record = {
@@ -107,19 +111,24 @@ def trial(
     phase = "retrieval"
     try:
         with deadline(service.settings.request_timeout_seconds):
-            retrieval = service.retriever.retrieve(case["question"], config)
-            stages["candidates"] = list(retrieval.candidate_ids)
-            stages["ranked"] = [c.chunk_id for c in retrieval.chunks]
-            if config.bm25_only:
-                stages["bm25"] = stages["candidates"]
-            elif not config.enable_hybrid:
-                stages["dense"] = stages["candidates"]
-            if "reranked" in retrieval.stages:
-                stages["rerank_input"] = stages["candidates"][: config.rerank_candidates]
+            retrieval = service.retriever.retrieve(
+                case["question"], config, capture_order=True, experimental_scorer=scorer
+            )
+            trace = retrieval.diagnostics
+            stages.update(
+                {stage: [item.id for item in hits] for stage, hits in trace.order.items()}
+            )
+            diagnostics["stage_order"] = {
+                stage: [asdict(item) for item in hits] for stage, hits in trace.order.items()
+            }
             diagnostics["stage_counts"] = retrieval.stages
+            diagnostics["stage_latency_ms"].update(trace.latency_ms)
             diagnostics["stage_latency_ms"]["retrieval"] = retrieval.latency_ms
-            diagnostics["call_counts"]["embedding"] = int(not config.bm25_only)
-            diagnostics["call_counts"]["reranker"] = int("reranked" in retrieval.stages)
+            diagnostics["call_counts"]["embedding"] = trace.embedding_calls
+            diagnostics["call_counts"]["reranker"] = trace.rerank_calls
+            diagnostics["fallbacks"] = [trace.fallback] if trace.fallback else []
+            if scorer is not None and trace.rerank_calls:
+                diagnostics["scorer"] = scorer.last_stats
             diagnostics["ranked_scores"] = [
                 {
                     "id": item.chunk_id,
@@ -164,7 +173,26 @@ def trial(
             **dict.fromkeys(("candidates", "rerank_input", "ranked", "packed", "cited")),
             **available,
         }
-        loss = next((name for name, present in checkpoints.items() if present is False), None)
+        # BM25 and Dense are parallel contributors. A branch miss is not a loss
+        # if the other branch keeps the passage in the fused order.
+        loss = next(
+            (
+                name
+                for name in (
+                    "source",
+                    "parsed",
+                    "indexed",
+                    "candidates",
+                    "rerank_input",
+                    "ranked",
+                    "packed",
+                    "cited",
+                )
+                if checkpoints[name] is False
+                and not (name == "rerank_input" and diagnostics["fallbacks"])
+            ),
+            None,
+        )
         coverage.append(
             {
                 **span,
@@ -207,7 +235,9 @@ def gold_trial(service: Service, case: Record, group: Sequence[Record]) -> Recor
         return {"status": "error", "error": type(exc).__name__, "answer": "", "citations": []}
 
 
-def comparison_configs(settings: Settings) -> tuple[str, dict[str, RetrievalConfig]]:
+def comparison_configs(
+    settings: Settings, *, neural: bool = False
+) -> tuple[str, dict[str, RetrievalConfig]]:
     base = RetrievalConfig.from_settings(settings)
     configs = {
         "hybrid": replace(base, enable_hybrid=True, enable_rerank=False),
@@ -216,6 +246,8 @@ def comparison_configs(settings: Settings) -> tuple[str, dict[str, RetrievalConf
         "hybrid_rerank": replace(base, enable_hybrid=True, enable_rerank=True),
     }
     serving = next((name for name, cfg in configs.items() if cfg == base), "serving")
+    if neural:
+        configs["hybrid_neural"] = configs["hybrid_rerank"]
     return serving, {serving: base, **configs}
 
 
@@ -225,10 +257,11 @@ def comparison(
     *,
     cases: list[Record] | None = None,
     manifest: Record | None = None,
+    scorer: LocalReranker | None = None,
 ) -> Record:
     cases = load_cases(dataset) if cases is None else cases
     settings = service.settings
-    serving, configs = comparison_configs(settings)
+    serving, configs = comparison_configs(settings, neural=scorer is not None)
     chunks = {c.chunk_id: c for c in service.retriever.store.all_chunks()}
     resolver = EvidenceResolver(settings.corpus_dir, chunks.values())
     rows = []
@@ -237,7 +270,17 @@ def comparison(
         evidence = resolver.map(case)
         # Rotate arm order to distribute model warm-up effects across the comparison.
         order = names[i % len(names) :] + names[: i % len(names)]
-        arms = {name: trial(service, configs[name], case, evidence, chunks) for name in order}
+        arms = {
+            name: trial(
+                service,
+                configs[name],
+                case,
+                evidence,
+                chunks,
+                scorer if name == "hybrid_neural" else None,
+            )
+            for name in order
+        }
         alternatives = evidence_sets(case, evidence)
         if "schema_version" in case:
             alternatives = [group for group in alternatives if all(s["parsed"] for s in group)]
@@ -474,6 +517,22 @@ def main() -> None:
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--render", type=Path, help="render a reviewed comparison JSON")
     parser.add_argument("--replay", type=Path, help="verify identity against a prior comparison")
+    parser.add_argument(
+        "--reuse-archive-sha256", help="compare an exact existing scratch archive without ingestion"
+    )
+    parser.add_argument(
+        "--neural-model", type=Path, help="local pinned model snapshot for a fifth comparison arm"
+    )
+    parser.add_argument(
+        "--neural-python", type=Path, help="interpreter for the isolated neural scorer"
+    )
+    parser.add_argument("--neural-batch-size", type=int, default=4, choices=[1, 4, 8])
+    parser.add_argument(
+        "--probe-neural",
+        nargs="+",
+        metavar="CASE_ID",
+        help="measure development scoring without generation",
+    )
     parser.add_argument("--expected-dataset-sha256", help="required for a frozen test split")
     parser.add_argument(
         "--audit-datasets", type=Path, nargs="+", help="check labels without inference"
@@ -546,12 +605,25 @@ def main() -> None:
             return
         if args.apply_review or args.review_key:
             raise ValueError("review import requires --render")
+        if bool(args.neural_model) != bool(args.neural_python):
+            raise ValueError("the neural arm requires both --neural-model and --neural-python")
+        if args.neural_model and (not args.reuse_archive_sha256 or args.replay):
+            raise ValueError("the neural trial requires --reuse-archive-sha256")
+        if args.probe_neural and not args.neural_model:
+            raise ValueError("--probe-neural requires an experimental scorer")
         digest = file_sha256(args.dataset)
         cases = load_cases(args.dataset, require_reviewed=args.require_reviewed)
         if file_sha256(args.dataset) != digest:
             raise ValueError("dataset changed while its labels were being loaded")
         if args.expected_dataset_sha256 and digest != args.expected_dataset_sha256:
             raise ValueError("dataset digest does not match the frozen split")
+        if args.neural_model and any(case.get("split") == "test" for case in cases):
+            raise ValueError("the M4 neural trial uses development, validation or historic cases")
+        if args.probe_neural:
+            by_id = {case["id"]: case for case in cases if case.get("split") == "dev"}
+            if any(case_id not in by_id for case_id in args.probe_neural):
+                raise ValueError("scorer probing requires development case IDs")
+            cases = [by_id[case_id] for case_id in args.probe_neural]
         if any(case.get("split") == "test" for case in cases) and (
             not args.expected_dataset_sha256
             or not args.require_reviewed
@@ -636,9 +708,20 @@ def run_ingestion_audit(args: argparse.Namespace) -> None:
 def run_comparison(args: argparse.Namespace, cases: list[Record]) -> None:
     settings = scratch_settings(args)
     scratch = settings.index_dir
+    if args.reuse_archive_sha256:
+        protected = (
+            scratch,
+            settings.corpus_dir.resolve(),
+            configured_index_dir(Path("data/index")),
+        )
+        outputs = (args.out,) if args.probe_neural else (args.out, args.out.with_suffix(".md"))
+        if any(output.resolve().is_relative_to(path) for output in outputs for path in protected):
+            raise ValueError("comparison outputs must be separate from input corpora and indexes")
     with process_lock(scratch.with_name(scratch.name + ".comparison.lock")):
         report = compare_snapshot(settings, args, cases)
     _write_json(args.out, report)
+    if args.probe_neural:
+        return
     args.out.with_suffix(".md").write_text(markdown(report), encoding="utf-8")
     if any(
         run["status"] in ERRORS
@@ -652,21 +735,51 @@ def run_comparison(args: argparse.Namespace, cases: list[Record]) -> None:
 def compare_snapshot(settings: Settings, args: argparse.Namespace, cases: list[Record]) -> Record:
     scratch = settings.index_dir
     archive = scratch / "index.npz"
+    if args.reuse_archive_sha256 and file_sha256(archive) != args.reuse_archive_sha256:
+        raise ValueError("scratch archive digest does not match --reuse-archive-sha256")
     existed = archive.is_file()
     before = runtime_metadata(settings)
     known_pin = archive_embedding_pin(settings, before)
     service = Service(settings)
+    scorer = None
     try:
-        if not args.replay:
+        if not args.replay and not args.reuse_archive_sha256:
             service.ingest()
         runtime = runtime_metadata(settings) if not args.offline else before
         if before["models"] != runtime["models"]:
             raise ValueError("Ollama model identity changed during index preparation")
-        if settings.embedding_provider == "ollama" and not args.replay:
+        if settings.embedding_provider == "ollama" and args.reuse_archive_sha256 and not known_pin:
+            raise ValueError("the existing Ollama archive requires a matching embedding pin")
+        if settings.embedding_provider == "ollama" and not (
+            args.replay or args.reuse_archive_sha256
+        ):
             known_pin = archive_embedding_pin(
                 settings, runtime, fresh=not existed or bool(known_pin)
             )
-        serving, configs = comparison_configs(settings)
+        store = service.retriever.store
+        if args.reuse_archive_sha256 and (
+            not isinstance(store, LocalVectorStore)
+            or not store.generation
+            or store.fingerprint != settings.ingestion_fingerprint()
+        ):
+            raise ValueError("existing archive is incompatible with effective ingestion settings")
+        serving, configs = comparison_configs(settings, neural=bool(args.neural_model))
+        if args.neural_model:
+            config = configs["hybrid_neural"]
+            if (
+                config.vector_candidates,
+                config.bm25_candidates,
+                config.rerank_candidates,
+                config.top_k,
+            ) != (20, 20, 20, 5):
+                raise ValueError(
+                    "M4 trial requires 20 candidates per branch, 20 scored and final five"
+                )
+            scorer = LocalReranker(args.neural_python, args.neural_model, args.neural_batch_size)
+            try:
+                scorer.start()
+            except RerankError as exc:
+                scorer.identity["startup_failure"] = str(exc)
         manifest = run_manifest(
             service,
             args.dataset,
@@ -680,7 +793,35 @@ def compare_snapshot(settings: Settings, args: argparse.Namespace, cases: list[R
         if args.replay:
             prior_report = json.loads(args.replay.read_text())
             verify_replay(prior_report.get("manifest") or {}, manifest)
-        report = comparison(service, args.dataset, cases=cases, manifest=manifest)
+        if scorer is not None:
+            manifest["identity"]["experimental_scorer"] = scorer.identity
+        if args.probe_neural and scorer is not None:
+            rows = []
+            for case in cases:
+                result = service.retriever.retrieve(
+                    case["question"],
+                    configs["hybrid_neural"],
+                    capture_order=True,
+                    experimental_scorer=scorer,
+                )
+                rows.append(
+                    {
+                        "id": case["id"],
+                        "ranked": [chunk.chunk_id for chunk in result.chunks],
+                        "pool": [
+                            item.id for item in result.diagnostics.order.get("rerank_input", ())
+                        ],
+                        "score_ms": result.diagnostics.latency_ms.get("rerank"),
+                        "fallback": result.diagnostics.fallback,
+                        "scorer": scorer.last_stats,
+                    }
+                )
+            if file_sha256(archive) != manifest["identity"]["index_sha256"]:
+                raise ValueError("scratch archive changed while probing the scorer")
+            if not args.offline and runtime_metadata(settings)["models"] != runtime["models"]:
+                raise ValueError("Ollama model identity changed while probing the scorer")
+            return {"manifest": manifest, "probes": rows}
+        report = comparison(service, args.dataset, cases=cases, manifest=manifest, scorer=scorer)
         identity = manifest["identity"]
         if (
             identity["index_sha256"] != file_sha256(archive)
@@ -701,7 +842,11 @@ def compare_snapshot(settings: Settings, args: argparse.Namespace, cases: list[R
         report["metrics"] = summarize(report)
         return report
     finally:
-        service.close()
+        try:
+            if scorer is not None:
+                scorer.close()
+        finally:
+            service.close()
 
 
 if __name__ == "__main__":

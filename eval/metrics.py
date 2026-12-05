@@ -101,6 +101,7 @@ def _per_arm_metrics(cases: Sequence[Record], arm: str, top_k: int) -> Record:
     calls: dict[str, list[float]] = {}
     times: dict[str, list[float]] = {}
     missing_sets = 0
+    fallbacks: dict[str, int] = {}
     for case in cases:
         reply = case["arms"][arm]
         counts[reply["status"]] = counts.get(reply["status"], 0) + 1
@@ -108,6 +109,8 @@ def _per_arm_metrics(cases: Sequence[Record], arm: str, top_k: int) -> Record:
             totals.setdefault(key, []).append(numerator)
             totals.setdefault(f"{key}_denominator", []).append(denominator)
         diag = reply["diagnostics"]
+        for reason in diag.get("fallbacks") or ():
+            fallbacks[reason] = fallbacks.get(reason, 0) + 1
         for key, value in {"trial": reply["latency_ms"], **diag["stage_latency_ms"]}.items():
             if value is not None:
                 times.setdefault(key, []).append(value)
@@ -133,6 +136,7 @@ def _per_arm_metrics(cases: Sequence[Record], arm: str, top_k: int) -> Record:
                         retrieval.setdefault(f"{stage}_{metric}@{k}", []).append(value)
     return {
         "counts": counts,
+        "scorer_fallbacks": fallbacks,
         "answer": {
             key: _rate(sum(values), int(sum(totals[f"{key}_denominator"])))
             for key, values in totals.items()

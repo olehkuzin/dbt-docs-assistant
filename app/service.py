@@ -252,6 +252,12 @@ class Service:
                 for c in retrieval.chunks
             ],
             stage_counts=retrieval.stages,
+            retrieval_diagnostics={
+                "latency_ms": retrieval.diagnostics.latency_ms,
+                "embedding_calls": retrieval.diagnostics.embedding_calls,
+                "rerank_calls": retrieval.diagnostics.rerank_calls,
+                "fallback": retrieval.diagnostics.fallback,
+            },
             citations=[c.chunk_id for c in result.citations],
             latency_ms=total_ms,
             retrieval_latency_ms=retrieval.latency_ms,

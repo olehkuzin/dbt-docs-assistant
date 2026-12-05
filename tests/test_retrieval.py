@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from app.models import Chunk, ScoredChunk
 from app.providers import HashEmbedder, LexicalReranker
 from app.retrieval.hybrid import BM25Index, reciprocal_rank_fusion, tokenize
@@ -314,3 +315,96 @@ def test_mixed_embedding_workers_do_not_disrupt_serving(settings) -> None:
     assert "different-model" in other.readiness()["warning"]
     assert healthy._reader().store.count() == count
     assert not list(settings.index_dir.parent.glob("*.stale-*"))
+
+
+def test_technical_bm25_controls_keep_identifiers_and_scope(service: Service) -> None:
+    assert tokenize("--full-refresh source:snowplow.event incremental_predicates") == [
+        "full",
+        "refresh",
+        "source",
+        "snowplow",
+        "event",
+        "incremental_predicates",
+    ]
+    bm25 = BM25Index()
+    model = _chunk("model", "incremental_predicates and --full-refresh", "model")
+    warehouse = _chunk("warehouse", "source:snowplow.event uses --full-refresh", "warehouse")
+    wrong_scope = _chunk("excluded", warehouse.text, "excluded")
+    bm25.build([model, warehouse, wrong_scope])
+    assert [c.chunk_id for c in bm25.search("source:snowplow.event", 1, doc_ids=["warehouse"])] == [
+        "warehouse"
+    ]
+    assert not bm25.search("source:snowplow.event", 5, doc_ids=["model"])
+    assert not bm25.search("the is what", 5)
+
+
+def test_neural_scores_keep_exact_fused_prefix_and_stable_ties(service: Service) -> None:
+    from app.models import embedding_text
+
+    base = RetrievalConfig(enable_hybrid=True, enable_rerank=False, top_k=5)
+    incumbent = service.retriever.retrieve("dbt test", base, capture_order=True)
+    config = RetrievalConfig(enable_hybrid=True, enable_rerank=True, rerank_candidates=2)
+
+    class EqualScorer:
+        def rerank(self, query, passages):
+            assert query == "dbt test"
+            assert passages == [embedding_text(item.chunk) for item in incumbent.chunks[:2]]
+            return [0.5] * len(passages)
+
+    reranked = service.retriever.retrieve(
+        "dbt test", config, capture_order=True, experimental_scorer=EqualScorer()
+    )
+    trace = reranked.diagnostics
+    assert trace.order["candidates"] == incumbent.diagnostics.order["candidates"]
+    assert trace.order["rerank_input"] == trace.order["candidates"][:2]
+    assert [c.chunk_id for c in reranked.chunks] == list(incumbent.candidate_ids[:2])
+    assert [c.score for c in trace.order["ranked"]] == [0.5, 0.5]
+    assert set(trace.latency_ms) == {"embedding", "dense", "bm25", "fusion", "rerank"}
+    assert trace.embedding_calls == trace.rerank_calls == 1
+    assert not service.retriever.retrieve("dbt test", base).diagnostics.order
+
+
+@pytest.mark.parametrize(
+    "failure", ["missing", "extra", "nan", "malformed", "timeout", "unavailable"]
+)
+def test_failed_experimental_score_keeps_full_hybrid_order(service: Service, failure: str) -> None:
+    from app.providers import RerankError
+
+    class BrokenScorer:
+        def rerank(self, query, passages):
+            if failure == "timeout":
+                raise TimeoutError
+            if failure == "unavailable":
+                raise RerankError("worker_unavailable")
+            return {
+                "missing": [],
+                "extra": [0.5] * (len(passages) + 1),
+                "nan": [float("nan")] * len(passages),
+                "malformed": ["0.5"] * len(passages),
+            }[failure]
+
+    incumbent = service.retriever.retrieve("test models", RetrievalConfig(enable_rerank=False))
+    result = service.retriever.retrieve(
+        "test models",
+        RetrievalConfig(rerank_candidates=1),
+        capture_order=True,
+        experimental_scorer=BrokenScorer(),
+    )
+    assert result.chunks == incumbent.chunks
+    assert result.candidate_ids == incumbent.candidate_ids
+    assert result.diagnostics.rerank_calls == 1
+    expected = {"timeout": "deadline", "unavailable": "worker_unavailable"}
+    assert result.diagnostics.fallback == expected.get(failure, "invalid_scores")
+    assert len(result.diagnostics.order["rerank_input"]) == 1
+    assert "reranked" not in result.stages
+
+
+def test_experimental_fallback_does_not_mask_base_retrieval_failure(service: Service, monkeypatch):
+    from app.providers import ProviderError
+
+    def fail(_query):
+        raise ProviderError("embedder unavailable")
+
+    monkeypatch.setattr(service.embedder, "embed_query", fail)
+    with pytest.raises(ProviderError, match="embedder unavailable"):
+        service.retriever.retrieve("test models", experimental_scorer=LexicalReranker())
