@@ -226,3 +226,40 @@ def test_fifth_arm_reports_failed_scoring_and_preserves_four_controls(tmp_path):
         assert fallback["diagnostics"]["fallbacks"] == ["worker_unavailable"]
     metrics = summarize(report)["overall"]["hybrid_neural"]
     assert metrics["scorer_fallbacks"] == {"worker_unavailable": len(report["questions"])}
+
+
+def test_exact_archive_mode_rejects_output_inside_archive(tmp_path, monkeypatch):
+    import hashlib
+    import sys
+
+    import pytest
+    from eval.compare import main
+
+    workdir = tmp_path / "comparison"
+    archive_dir = workdir / "fake"
+    archive_dir.mkdir(parents=True)
+    archive = archive_dir / "index.npz"
+    original = b"protected archive"
+    archive.write_bytes(original)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "compare",
+            "--offline",
+            "--workdir",
+            str(workdir),
+            "--corpus",
+            str(EVAL_DIR / "smoke_corpus"),
+            "--dataset",
+            str(EVAL_DIR / "smoke_dataset.jsonl"),
+            "--reuse-archive-sha256",
+            hashlib.sha256(original).hexdigest(),
+            "--out",
+            str(archive),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert archive.read_bytes() == original

@@ -689,6 +689,15 @@ def run_ingestion_audit(args: argparse.Namespace) -> None:
 def run_comparison(args: argparse.Namespace, cases: list[Record]) -> None:
     settings = scratch_settings(args)
     scratch = settings.index_dir
+    if args.reuse_archive_sha256:
+        protected = (
+            scratch,
+            settings.corpus_dir.resolve(),
+            configured_index_dir(Path("data/index")),
+        )
+        outputs = (args.out,) if args.probe_neural else (args.out, args.out.with_suffix(".md"))
+        if any(output.resolve().is_relative_to(path) for output in outputs for path in protected):
+            raise ValueError("comparison outputs must be separate from input corpora and indexes")
     with process_lock(scratch.with_name(scratch.name + ".comparison.lock")):
         report = compare_snapshot(settings, args, cases)
     _write_json(args.out, report)
@@ -790,6 +799,8 @@ def compare_snapshot(settings: Settings, args: argparse.Namespace, cases: list[R
                 )
             if file_sha256(archive) != manifest["identity"]["index_sha256"]:
                 raise ValueError("scratch archive changed while probing the scorer")
+            if not args.offline and runtime_metadata(settings)["models"] != runtime["models"]:
+                raise ValueError("Ollama model identity changed while probing the scorer")
             return {"manifest": manifest, "probes": rows}
         report = comparison(service, args.dataset, cases=cases, manifest=manifest, scorer=scorer)
         identity = manifest["identity"]
