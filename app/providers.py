@@ -352,6 +352,10 @@ class Reranker(Protocol):
     def rerank(self, query: str, passages: Sequence[str]) -> list[float]: ...
 
 
+class RerankError(RuntimeError):
+    """An optional scorer could not produce a complete, aligned score batch."""
+
+
 class LexicalReranker:
     """Offline cross-encoder stand-in: IDF-weighted query-term overlap.
 
