@@ -10,6 +10,10 @@ from app.models import ScoredChunk
 RenderedPrompt = tuple[str, str, dict[str, ScoredChunk]]
 
 
+class ContextError(ValueError):
+    """The configured budget or a supplied evidence item is invalid."""
+
+
 @dataclass(slots=True)
 class PackedContext:
     chunks: list[ScoredChunk] = field(default_factory=list)
@@ -46,11 +50,11 @@ def pack_context(
 ) -> PackedContext:
     """Preserve retrieval order and test the full prompt before admitting each chunk."""
     if byte_budget < 1:
-        raise ValueError("context byte budget must be positive")
+        raise ContextError("context byte budget must be positive")
     pack = PackedContext()
     for item in candidates:
         if not item.chunk_id or not item.chunk.text.strip():
-            raise ValueError("invalid context evidence")
+            raise ContextError("invalid context evidence")
         trial = [*pack.chunks, item]
         system, user, lookup = render(trial)
         size = len((system + user).encode("utf-8"))

@@ -77,6 +77,8 @@ def test_repair_selects_ids_and_constructs_answer_from_real_source(settings: Set
     assert result.citations[0].chunk_id == "b"
     assert (result.usage_input_tokens, result.usage_output_tokens) == (16, 7)
     assert llm.complete.call_count == 2
+    assert result.diagnostics.repair_input_bytes <= settings.max_context_tokens
+    assert result.diagnostics.repair_output_limit == 1024
 
 
 def test_repair_never_substitutes_unknown_source_ids(settings: Settings):
