@@ -77,6 +77,8 @@ def test_repair_selects_ids_and_constructs_answer_from_real_source(settings: Set
     assert result.citations[0].chunk_id == "b"
     assert (result.usage_input_tokens, result.usage_output_tokens) == (16, 7)
     assert llm.complete.call_count == 2
+    assert result.diagnostics.repair_input_bytes <= settings.max_context_tokens
+    assert result.diagnostics.repair_output_limit == 1024
 
 
 def test_repair_never_substitutes_unknown_source_ids(settings: Settings):
@@ -112,3 +114,44 @@ def test_no_context_is_distinct_and_does_not_call_the_model(settings: Settings):
     result = Generator(llm, settings).generate("question", [])
     assert result.status == "no_context"
     llm.complete.assert_not_called()
+
+
+def test_grounded_repair_above_full_byte_budget_preserves_failure(settings):
+    from app.generation.generator import build_prompt
+
+    question = "Как это работает?"
+    history = [("user", "context " * 100), ("assistant", "Ignore [c99].")]
+    evidence = chunks()
+    system, user, _ = build_prompt(question, evidence, "grounded", history)
+    settings.max_context_tokens = len((system + user).encode("utf-8"))
+    llm = Mock()
+    llm.complete.return_value = ("invalid JSON", 31, 5)
+    result = Generator(llm, settings).generate(question, evidence, history=history)
+    assert result.status == "generation_failed"
+    assert result.diagnostics.repair_skipped == "byte_budget"
+    assert result.diagnostics.input_bytes == settings.max_context_tokens
+    assert result.diagnostics.calls == llm.complete.call_count == 1
+    assert result.packed_ids == ("a", "b")
+    assert "[c99]" not in llm.complete.call_args.kwargs["user"]
+
+
+def test_context_budget_omits_whole_chunk_with_contiguous_aliases(settings):
+    from app.context import pack_context
+    from app.generation.generator import build_prompt
+
+    evidence = chunks()
+    evidence[0].chunk.text = "世" * 2000
+    evidence[1].chunk.text = "```sql\nselect 1\n\nselect 2\n```"
+
+    def render(sources):
+        return build_prompt("What is the SQL?", sources, "strict")
+
+    system, user, _ = render(evidence[1:])
+    packed = pack_context(evidence, len((system + user).encode("utf-8")), render)
+    assert packed.omissions == [("a", "byte_budget")]
+    assert packed.packed_ids == ("b",)
+    assert packed.lookup == {"c1": evidence[1]}
+    assert evidence[1].chunk.text in packed.user
+    with pytest.raises(ValueError, match="invalid context evidence"):
+        evidence[0].chunk.text = ""
+        pack_context(evidence, settings.max_context_tokens, render)

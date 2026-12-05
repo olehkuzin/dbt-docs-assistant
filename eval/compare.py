@@ -141,13 +141,14 @@ def trial(
                 for item in retrieval.chunks
             ]
             phase = "generation"
-            generation_started = time.perf_counter()
             result = service.generator.generate(case["question"], retrieval.chunks)
-            diagnostics["stage_latency_ms"]["generation"] = _elapsed(generation_started)
-            if result.no_context:
-                diagnostics["call_counts"]["generation"] = 0
-            elif not service.settings.generation_repair_attempts:
-                diagnostics["call_counts"]["generation"] = 1
+            diagnostics["context"] = asdict(result.diagnostics)
+            diagnostics["stage_latency_ms"].update(
+                packing=result.diagnostics.packing_ms,
+                generation=result.diagnostics.generation_ms,
+                repair=result.diagnostics.repair_ms,
+            )
+            diagnostics["call_counts"]["generation"] = result.diagnostics.calls
             stages["packed"] = list(result.packed_ids)
             stages["cited"] = [c.chunk_id for c in result.citations]
             reply = answer_record(result, chunks)

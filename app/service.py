@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from contextlib import ExitStack, suppress
+from dataclasses import asdict
 
 from app.config import Settings, get_settings, load_env_file
 from app.generation.generator import GenerationResult, Generator
@@ -258,6 +259,7 @@ class Service:
                 "rerank_calls": retrieval.diagnostics.rerank_calls,
                 "fallback": retrieval.diagnostics.fallback,
             },
+            generation_diagnostics=asdict(result.diagnostics),
             citations=[c.chunk_id for c in result.citations],
             latency_ms=total_ms,
             retrieval_latency_ms=retrieval.latency_ms,
