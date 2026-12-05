@@ -16,6 +16,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
 
 from app.config import Settings
+from app.context import build_context as build_context
+from app.context import pack_context
 from app.models import ScoredChunk
 from app.providers import LLMClient
 
@@ -94,21 +96,6 @@ class GenerationResult:
         if self.parse_error:
             return "generation_failed"
         return "no_context" if self.no_context else "insufficient_context"
-
-
-def build_context(chunks: list[ScoredChunk]) -> tuple[str, dict[str, ScoredChunk]]:
-    """Number chunks c1..cN and return the context block plus id lookup."""
-    lines: list[str] = []
-    lookup: dict[str, ScoredChunk] = {}
-    for i, scored in enumerate(chunks, start=1):
-        key = f"c{i}"
-        lookup[key] = scored
-        lines.append(
-            f"[{key}] doc: {scored.chunk.title} | section: "
-            f"{' > '.join(scored.chunk.heading_path) or scored.chunk.section}\n"
-            f"{scored.chunk.text}"
-        )
-    return "\n\n".join(lines), lookup
 
 
 def build_prompt(
@@ -377,16 +364,14 @@ class Generator:
         history: list[tuple[str, str]] | None = None,
     ) -> GenerationResult:
         variant = variant or self.settings.prompt_variant
-        # A UTF-8 byte budget is conservative for byte-level tokenizers and
-        # accounts for instructions, question and headers, not just chunk bodies.
-        selected: list[ScoredChunk] = []
-        for chunk in chunks:
-            system, user, _ = build_prompt(question, [*selected, chunk], variant, history)
-            if len((system + user).encode("utf-8")) <= self.settings.max_context_tokens:
-                selected.append(chunk)
-        if not selected:
+        packed = pack_context(
+            chunks,
+            self.settings.max_context_tokens,
+            lambda selected: build_prompt(question, selected, variant, history),
+        )
+        if not packed.chunks:
             return GenerationResult(answer="", found=False, prompt_variant=variant, no_context=True)
-        system, user, lookup = build_prompt(question, selected, variant, history)
+        system, user, lookup = packed.system, packed.user, packed.lookup
         raw, in_tok, out_tok = self.llm.complete(
             system=system, user=user, max_tokens=max_tokens or self.settings.llm_max_tokens
         )
@@ -450,7 +435,7 @@ class Generator:
                             for key in ids
                         ],
                     )
-        result.packed_ids = tuple(c.chunk_id for c in selected)
+        result.packed_ids = packed.packed_ids
         result.usage_input_tokens = in_tok
         result.usage_output_tokens = out_tok
         return result
