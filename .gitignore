@@ -43,3 +43,6 @@ data/eval_workbench/
 data/comparison/
 eval/reports/comparison*.json
 eval/reports/comparison*.md
+
+# Local Graphify index and reports
+graphify-out/
