@@ -6,7 +6,7 @@ Freeze the selected pipeline, confirm quality and operational compatibility, and
 
 ## Current repository state
 
-The repository has locked Python/npm installation, an installed CLI, React asset build, Docker/Compose and deterministic CI. CI includes mock-backed tests, offline smoke, dependency auditing, wheel and Docker checks, and a separately provisioned live Qdrant job. Existing serving metrics and the corrected-corpus baseline are available. No modernization release has been evaluated.
+The repository has locked Python/npm installation, an installed CLI, React asset build, Docker/Compose and deterministic CI. CI includes mock-backed tests, offline smoke, dependency auditing, wheel and Docker checks, and a separately provisioned live Qdrant job. The frozen modernization candidate completed operational checks and one protected comparison. Its independent answer quality gate remains open.
 
 ## Relevant existing files and contracts
 
@@ -125,4 +125,6 @@ The private release directory contains `final.json`, `final.md`, `operational-su
 
 The scratch candidate returned `/api/ready` 200 with 14,220 chunks and produced a cited predicate answer through its normal API. After closing that service, the drill atomically switched the scratch `current` link to the saved M0 archive. The detached `e8a8f91` worktree then returned readiness 200 with 14,214 chunks and produced a cited predicate answer. Both traces were redacted and the post-drill archive digests matched their original values. The previous checkpoint is the M0 code and pinned model pair with `data/comparison/m0.osAnoi/corpus` and `data/comparison/m0.osAnoi/index/ollama`, generation `5c3b1b7b0daa4a74a3a44160dcf79011`, archive SHA-256 `54a3409c9582ee8e46a3280a032e4545daedd93706eda32080b82436ce04866b`. Restore those as a set using the [rollback steps](../docs/development.md#restore-a-previous-release).
 
-**Hold the release.** Operational checks and the rollback rehearsal passed. D16 remains open on the independent answer review and final assessment of generation failures. Record the review against this frozen run before reconsidering the release. A code or configuration change that responds to protected results requires a fresh protected split. D24, D25 and D64 candidates remain experimental. The comparison and rollback took place in scratch.
+**HOLD after M6.1.** Operational checks and the rollback rehearsal passed. M6.1 verified the 95-entry packet, prepared the private blinded reviewer bundle and documented the 15 protected failures and three validation-control failures. An eligible human reviewer remains unavailable, with 0 of 95 verdicts finalized. The observed Hybrid citation and provider failures require a reliability disposition alongside the quality gates. The [M6.1 quality review](07a-quality-review.md) records the evidence, pending metrics and remediation criteria.
+
+Review the frozen outputs before reconsidering D16. Any change to evaluated behavior based on results from this protected round requires a fresh protected split for the next release evaluation. D24, D25 and D64 candidates retain their existing dispositions. The comparison and rollback took place in scratch.
